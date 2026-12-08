@@ -632,6 +632,17 @@ static class SetupHelper
         File.Copy(sourceShim, deployedExe, true);
         Log("Deployed shim -> " + deployedExe);
 
+        string sourceTranslateAs = Path.Combine(installDir, @"extension\SubtitleTranslate - OpenAI Compatible.as");
+        string deployedTranslateAs = "";
+        if (File.Exists(sourceTranslateAs))
+        {
+            string translateDir = Path.Combine(potDir, @"Extension\Subtitle\Translate");
+            Directory.CreateDirectory(translateDir);
+            deployedTranslateAs = Path.Combine(translateDir, "SubtitleTranslate - OpenAI Compatible.as");
+            File.Copy(sourceTranslateAs, deployedTranslateAs, true);
+            Log("Deployed translation extension -> " + deployedTranslateAs);
+        }
+
         string vadModel = Path.Combine(installDir, @"models\ggml-silero-v6.3.0.bin");
         int threads = Math.Min(16, Math.Max(4, Environment.ProcessorCount / 2));
 
@@ -668,7 +679,8 @@ static class SetupHelper
         {
             "potplayer_dir=" + potDir,
             "deployed_exe=" + deployedExe,
-            "backup_exe=" + backupExe
+            "backup_exe=" + backupExe,
+            "deployed_translate_as=" + deployedTranslateAs
         };
         File.WriteAllLines(StatePath, stateLines, new UTF8Encoding(false));
         Log("=== SetupHelper v1.1.0 install complete ===");
@@ -711,6 +723,20 @@ static class SetupHelper
             else
             {
                 Log("deployed_exe is not our shim, leaving untouched: " + deployedExe);
+            }
+        }
+
+        string deployedTranslateAs = ReadIniValue(StatePath, "deployed_translate_as");
+        if (!string.IsNullOrWhiteSpace(deployedTranslateAs) && File.Exists(deployedTranslateAs))
+        {
+            try
+            {
+                File.Delete(deployedTranslateAs);
+                Log("Removed translation extension: " + deployedTranslateAs);
+            }
+            catch (Exception ex)
+            {
+                Log("WARN: Failed to remove translation extension: " + ex.Message);
             }
         }
 

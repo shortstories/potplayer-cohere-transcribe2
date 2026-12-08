@@ -28,11 +28,11 @@
 ## 설치 및 사용 방법 (Install & Usage)
 
 ### 1. MSI 설치
-1. [GitHub Releases](https://github.com/shortstories/potplayer-cohere-transcribe2/releases)에서 `PotPlayer-CohereTranscribe2-Setup-1.1.0-x64.msi` 다운로드
-2. 더블클릭 후 UAC 관리자 권한 승인 (팟플레이어 경로·GPU 자동 탐지 및 런타임/모델 설치 진행)
+1. [GitHub Releases](https://github.com/shortstories/potplayer-cohere-transcribe2/releases)에서 `PotPlayer-CohereTranscribe2-Setup-1.2.0-x64.msi` 다운로드
+2. 더블클릭 후 UAC 관리자 권한 승인 (팟플레이어 경로·GPU 자동 탐지 및 런타임/모델/실시간 번역 플러그인 설치 진행)
 3. 비표준 경로 또는 특정 백엔드(`cuda13`, `cuda`, `cpu`)를 강제하려면 명령 프롬프트에서 실행:
    ```cmd
-   msiexec /i PotPlayer-CohereTranscribe2-Setup-1.1.0-x64.msi POTPLAYERDIR="D:\PotPlayer" CRISPASRBUILD="cuda13"
+   msiexec /i PotPlayer-CohereTranscribe2-Setup-1.2.0-x64.msi POTPLAYERDIR="D:\PotPlayer" CRISPASRBUILD="cuda13"
    ```
 
 ### 2. 팟플레이어에서 실행
@@ -41,6 +41,18 @@
 3. **언어**에서 원어 또는 **`자동`** 선택 후 시작
    - 모델 드롭다운(`tiny`, `medium` 등)은 무시되고 항상 Cohere Transcribe 2 (2B Q8_0)로 동작합니다.
    - 참고: *"소리로 자막 생성(실시간)"* 은 내장 `whisper64.dll`을 직접 호출하므로 오프라인 *"소리로 자막 생성..."* 에서만 적용됩니다.
+
+### 3. 실시간 자막 번역 (LAN OpenAI 호환 LLM 서버)
+MSI(v1.2.0+)는 `Extension\Subtitle\Translate\SubtitleTranslate - OpenAI Compatible.as` 실시간 번역 플러그인을 함께 설치합니다.
+
+1. 팟플레이어 → **우클릭 → 자막 → 실시간 자막 번역 → 번역 엔진 → `OpenAI 호환 번역 (LAN/LLM)`** 선택
+2. **계정 설정**에서 서버 정보 입력:
+   - **서버 URL | 모델명**: `http://192.168.0.10:11434/v1 | qwen2.5:14b`
+     - Ollama / LM Studio / vLLM / llama-server / OpenAI 등 `/v1/chat/completions` 지원 엔드포인트 모두 호환
+     - `| 모델명`을 생략하면 `/v1/models`에서 첫 번째 모델을 자동 감지합니다.
+   - **API 키 (선택)**: LAN 로컬 서버는 비워 두어도 됩니다.
+3. **실시간 자막 번역 → 항상 사용** 체크 후 **대상 언어(한국어 등)** 선택
+   - `<think>...</think>` 추론 블록 자동 제거, 최근 4줄 문맥(슬라이딩 윈도우) 유지, 메모리 캐시를 지원합니다.
 
 ---
 

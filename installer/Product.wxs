@@ -3,7 +3,7 @@
   <Product Id="*"
            Name="PotPlayer Cohere Transcribe 2"
            Language="1033"
-           Version="1.1.0.0"
+           Version="1.2.0.0"
            Manufacturer="Cohere Transcribe 2 PotPlayer Integration"
            UpgradeCode="8C4B6D2E-5F1A-4A39-9E7C-2B1D4E6F8A01">
 
@@ -28,6 +28,7 @@
         <Directory Id="INSTALLFOLDER" Name="PotPlayer Cohere Transcribe 2">
           <Directory Id="ShimDir" Name="shim" />
           <Directory Id="ModelsDir" Name="models" />
+          <Directory Id="ExtDir" Name="extension" />
         </Directory>
       </Directory>
     </Directory>
@@ -43,6 +44,10 @@
 
       <Component Id="CmpSileroVad" Directory="ModelsDir" Win64="yes" Guid="1A2B3C4D-1111-4444-8888-100000000003">
         <File Id="SileroVadBin" Source="installer\payload\models\ggml-silero-v6.3.0.bin" KeyPath="yes" />
+      </Component>
+
+      <Component Id="CmpTranslateAs" Directory="ExtDir" Win64="yes" Guid="1A2B3C4D-1111-4444-8888-100000000009">
+        <File Id="TranslateAsFile" Source="extension\Subtitle\Translate\SubtitleTranslate - OpenAI Compatible.as" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 

@@ -12,23 +12,27 @@
   - 한국어·영어·일본어·중국어 등 **14개 언어** 및 **자동 언어 감지(`auto`)** 지원
   - 추임새·불필요한 반복을 정리하는 **`clean` 모드** 기본 적용
   - 문장 부호 기준 자막 분할(`-sp -ml 70`) 및 **UTF-8 BOM** `.srt` 출력(한국어 Windows 팟플레이어 인코딩 깨짐 방지)
+- **GPU 자동 감지 및 장편 영상 배치 가속 (v1.1.0)**:
+  - 설치 시 `nvidia-smi`로 GPU 세대와 VRAM을 자동 판별해 최적 CrispASR v0.8.57 런타임(`cuda13` / `cuda` / `cpu`)을 자동 설치하고 `CRISPASR_COHERE_V2_BATCH`(8/16/32)를 설정합니다.
+  - **5분(308초) 음성 기준 실측 성능** (`cohere-transcribe-2-q8_0.gguf`, `clean`, `-osrt -sp -ml 70`):
+    - **RTX 5090 (`CUDA batch=32`)**: 순수 추론 **2.44초 (`126.3×` 실시간)** / 모델 로딩 포함 **3.81초** → **2시간 영상 약 1분**
+    - **i9-13900K (`CPU -t 16`)**: 순수 추론 **20.63초 (`14.9×` 실시간)** / 모델 로딩 포함 **22.53초** → **2시간 영상 약 8분**
 - **원본 팟플레이어 엔진 안전 백업 & 복원**:
   - 설치 시 기존 `Module\Whisper\Whisper-Faster\whisper-faster.exe`를 `whisper-faster.exe.bak`으로 자동 백업
   - Windows **설정 → 앱(제어판)** 에서 제거하면 원본 `whisper-faster.exe`로 자동 복원
-- **경량 단일 `.msi` (~8 MB)**:
-  - CrispASR v0.8.57 CPU+OpenBLAS 런타임, Silero VAD v6.3.0, C# Shim 내장
-  - 설치 중 `C:\ProgramData\PotPlayerCohereTranscribe2\models\cohere-transcribe-2-q8_0.gguf` (~2.15 GiB)를 자동 다운로드(이미 존재할 경우 재사용)
+- **초경량 `.msi` (~1 MB)**:
+  - Shim, `SetupHelper.exe`, Silero VAD(`ggml-silero-v6.3.0.bin`)만 내장하고, 설치 중 GPU에 맞는 CrispASR 런타임과 `cohere-transcribe-2-q8_0.gguf` (~2.15 GiB)를 `C:\ProgramData\PotPlayerCohereTranscribe2\`에 자동 배치(로컬 캐시가 있으면 재사용)
 
 ---
 
 ## 설치 및 사용 방법 (Install & Usage)
 
 ### 1. MSI 설치
-1. [GitHub Releases](https://github.com/shortstories/potplayer-cohere-transcribe2/releases)에서 `PotPlayer-CohereTranscribe2-Setup-1.0.0-x64.msi` 다운로드
-2. 더블클릭 후 UAC 관리자 권한 승인 (팟플레이어 경로 자동 탐지 및 모델 다운로드 진행)
-3. 포터블 또는 비표준 경로에 설치된 팟플레이어를 지정하려면 명령 프롬프트에서 실행:
+1. [GitHub Releases](https://github.com/shortstories/potplayer-cohere-transcribe2/releases)에서 `PotPlayer-CohereTranscribe2-Setup-1.1.0-x64.msi` 다운로드
+2. 더블클릭 후 UAC 관리자 권한 승인 (팟플레이어 경로·GPU 자동 탐지 및 런타임/모델 설치 진행)
+3. 비표준 경로 또는 특정 백엔드(`cuda13`, `cuda`, `cpu`)를 강제하려면 명령 프롬프트에서 실행:
    ```cmd
-   msiexec /i PotPlayer-CohereTranscribe2-Setup-1.0.0-x64.msi POTPLAYERDIR="D:\PotPlayer"
+   msiexec /i PotPlayer-CohereTranscribe2-Setup-1.1.0-x64.msi POTPLAYERDIR="D:\PotPlayer" CRISPASRBUILD="cuda13"
    ```
 
 ### 2. 팟플레이어에서 실행
@@ -46,6 +50,8 @@
 
 | 키 | 기본값 | 설명 |
 |---|---|---|
+| `use_gpu` | GPU 감지 시 `true` | `true`: CUDA GPU 가속, `false`: CPU 추론 |
+| `batch_size` | VRAM ≥20GB: `32`, ≥10GB: `16`, 기타: `8` | `CRISPASR_COHERE_V2_BATCH` 청크 배치 크기 (장편 영상 속도 핵심) |
 | `transcript_mode` | `clean` | `clean`(추임새 제거) 또는 `verbatim`(발화 그대로) |
 | `threads` | CPU 논리 스레드 절반(최대 16) | 추론 스레드 수 |
 | `use_vad` | `false` | `true`로 변경 시 내장 Silero VAD v6.3.0 활성화 |
@@ -58,7 +64,7 @@
 
 ## 소스에서 빌드 (Build from Source)
 
-Windows 기본 `.NET Framework 4` (`csc.exe`) 외에 별도 SDK 설치 없이 PowerShell에서 바로 빌드할 수 있습니다. (`build.ps1`이 WiX v3.14, CrispASR v0.8.57, Silero VAD v6.3.0을 자동으로 내려받습니다.)
+Windows 기본 `.NET Framework 4` (`csc.exe`) 외에 별도 SDK 설치 없이 PowerShell에서 바로 빌드할 수 있습니다. (`build.ps1`이 WiX v3.14와 Silero VAD v6.3.0을 자동으로 내려받습니다.)
 
 ```powershell
 .\build.ps1

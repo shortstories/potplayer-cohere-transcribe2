@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -13,6 +15,7 @@ static class SetupHelper
     const string ModelFileName = "cohere-transcribe-2-q8_0.gguf";
     const long ExpectedModelSize = 2313732064L;
     const string ModelUrl = "https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF/resolve/main/cohere-transcribe-2-q8_0.gguf";
+    const string CrispTag = "v0.8.57";
     const string ShimMarkerNew = "POTPLAYER_COHERE_TRANSCRIBE2_SHIM_V1";
     const string ShimMarkerOld = "cohere-shim:";
 
@@ -20,10 +23,20 @@ static class SetupHelper
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
         "PotPlayerCohereTranscribe2");
     static readonly string ModelsDir = Path.Combine(ProgramDataDir, "models");
+    static readonly string CrispRootDir = Path.Combine(ProgramDataDir, "crispasr");
     static readonly string LogsDir = Path.Combine(ProgramDataDir, "logs");
     static readonly string LogFile = Path.Combine(LogsDir, "install.log");
     static readonly string IniPath = Path.Combine(ProgramDataDir, "cohere-shim.ini");
     static readonly string StatePath = Path.Combine(ProgramDataDir, "install-state.ini");
+
+    struct GpuProfile
+    {
+        public string Build;       // cuda13 | cuda | cpu
+        public bool UseGpu;
+        public int BatchSize;
+        public double ComputeCap;
+        public int VramMiB;
+    }
 
     static void Log(string msg)
     {
@@ -43,6 +56,114 @@ static class SetupHelper
         string s = raw.Trim().Trim('"').Trim();
         if (s.EndsWith("\\.")) s = s.Substring(0, s.Length - 1);
         return Path.GetFullPath(s).TrimEnd('\\', '/');
+    }
+
+    static void QueryNvidiaSmi(out double maxCap, out int maxVramMiB)
+    {
+        maxCap = 0.0;
+        maxVramMiB = 0;
+
+        string[] smiCandidates = new[]
+        {
+            "nvidia-smi.exe",
+            Path.Combine(Environment.SystemDirectory, "nvidia-smi.exe"),
+            @"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe"
+        };
+
+        string smiPath = null;
+        foreach (string c in smiCandidates)
+        {
+            if (c == "nvidia-smi.exe" || File.Exists(c)) { smiPath = c; break; }
+        }
+        if (smiPath == null) return;
+
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = smiPath,
+                Arguments = "--query-gpu=compute_cap,memory.total --format=csv,noheader,nounits",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            using (var p = Process.Start(psi))
+            {
+                string output = p.StandardOutput.ReadToEnd();
+                p.WaitForExit(8000);
+                if (p.ExitCode != 0 || string.IsNullOrWhiteSpace(output)) return;
+
+                foreach (string rawLine in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string[] parts = rawLine.Split(',');
+                    if (parts.Length < 2) continue;
+                    double cap;
+                    int vram;
+                    if (double.TryParse(parts[0].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out cap))
+                    {
+                        if (cap > maxCap) maxCap = cap;
+                    }
+                    if (int.TryParse(parts[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out vram))
+                    {
+                        if (vram > maxVramMiB) maxVramMiB = vram;
+                    }
+                }
+            }
+        }
+        catch { }
+    }
+
+    static GpuProfile DetectGpuProfile(string buildOverride)
+    {
+        double maxCap;
+        int maxVram;
+        QueryNvidiaSmi(out maxCap, out maxVram);
+
+        string ov = (buildOverride ?? "").Trim().ToLowerInvariant();
+        string build;
+        bool useGpu;
+
+        if (ov == "cuda13" || ov == "cuda" || ov == "cpu")
+        {
+            build = ov;
+            useGpu = (ov != "cpu");
+        }
+        else
+        {
+            if (maxCap >= 10.0)
+            {
+                build = "cuda13";
+                useGpu = true;
+            }
+            else if (maxCap >= 7.5)
+            {
+                build = "cuda";
+                useGpu = true;
+            }
+            else
+            {
+                build = "cpu";
+                useGpu = false;
+            }
+        }
+
+        int batchSize = 8;
+        if (useGpu)
+        {
+            if (maxVram >= 20000) batchSize = 32;
+            else if (maxVram >= 10000) batchSize = 16;
+            else batchSize = 8;
+        }
+
+        return new GpuProfile
+        {
+            Build = build,
+            UseGpu = useGpu,
+            BatchSize = batchSize,
+            ComputeCap = maxCap,
+            VramMiB = maxVram
+        };
     }
 
     static bool IsPotPlayerDir(string dir)
@@ -196,7 +317,7 @@ static class SetupHelper
         try
         {
             long len = new FileInfo(exePath).Length;
-            if (len > 5 * 1024 * 1024) return false; // Genuine whisper-faster.exe is ~88 MB
+            if (len > 5 * 1024 * 1024) return false;
             byte[] data = File.ReadAllBytes(exePath);
             return ContainsUtf16Marker(data, ShimMarkerNew) || ContainsUtf16Marker(data, ShimMarkerOld);
         }
@@ -224,6 +345,158 @@ static class SetupHelper
         return null;
     }
 
+    static void CopyDirectoryRecursive(string srcDir, string dstDir)
+    {
+        Directory.CreateDirectory(dstDir);
+        foreach (string file in Directory.GetFiles(srcDir))
+        {
+            File.Copy(file, Path.Combine(dstDir, Path.GetFileName(file)), true);
+        }
+        foreach (string sub in Directory.GetDirectories(srcDir))
+        {
+            CopyDirectoryRecursive(sub, Path.Combine(dstDir, Path.GetFileName(sub)));
+        }
+    }
+
+    static bool DownloadFile(string url, string dstPath, long expectedMinBytes)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "curl.exe",
+                Arguments = "-L -f -C - --retry 3 --retry-delay 3 -o \"" + dstPath + "\" \"" + url + "\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            using (var p = Process.Start(psi))
+            {
+                string err = p.StandardError.ReadToEnd();
+                p.WaitForExit();
+                if (p.ExitCode == 0 && File.Exists(dstPath) && new FileInfo(dstPath).Length >= expectedMinBytes)
+                    return true;
+                Log("curl.exe failed (exit=" + p.ExitCode + "): " + err);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log("curl.exe exception: " + ex.Message);
+        }
+
+        try
+        {
+            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            req.UserAgent = "PotPlayerCohereTranscribe2Setup/1.1";
+            req.AllowAutoRedirect = true;
+            req.Timeout = 30000;
+            req.ReadWriteTimeout = 60000;
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            using (var stream = resp.GetResponseStream())
+            using (var fs = new FileStream(dstPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                byte[] buf = new byte[1024 * 1024];
+                int read;
+                while ((read = stream.Read(buf, 0, buf.Length)) > 0)
+                {
+                    fs.Write(buf, 0, read);
+                }
+            }
+            return File.Exists(dstPath) && new FileInfo(dstPath).Length >= expectedMinBytes;
+        }
+        catch (Exception ex)
+        {
+            Log(".NET download exception: " + ex.Message);
+            return false;
+        }
+    }
+
+    static string EnsureCrispAsrReady(string build)
+    {
+        string targetDir = Path.Combine(CrispRootDir, build);
+        string targetExe = Path.Combine(targetDir, "crispasr.exe");
+        if (File.Exists(targetExe))
+        {
+            Log("CrispASR (" + build + ") already present: " + targetExe);
+            return targetExe;
+        }
+
+        // Reuse existing local scratch CrispASR runtime if available
+        try
+        {
+            string usersRoot = Path.Combine(Path.GetPathRoot(Environment.SystemDirectory), "Users");
+            if (Directory.Exists(usersRoot))
+            {
+                foreach (string userDir in Directory.GetDirectories(usersRoot))
+                {
+                    string candDir = Path.Combine(userDir, @".gemini\antigravity\scratch\potplayer-cohere-transcribe2\crispasr\crispasr-windows-x86_64-" + build);
+                    if (File.Exists(Path.Combine(candDir, "crispasr.exe")))
+                    {
+                        Log("Reusing existing local CrispASR (" + build + "): " + candDir + " -> " + targetDir);
+                        CopyDirectoryRecursive(candDir, targetDir);
+                        if (File.Exists(targetExe)) return targetExe;
+                    }
+                }
+            }
+        }
+        catch { }
+
+        string assetName = "crispasr-windows-x86_64-" + build + ".zip";
+        string url = "https://github.com/CrispStrobe/CrispASR/releases/download/" + CrispTag + "/" + assetName;
+        string zipPart = Path.Combine(CrispRootDir, assetName + ".part");
+        string tmpExtract = Path.Combine(CrispRootDir, "_extract_" + build);
+        Directory.CreateDirectory(CrispRootDir);
+
+        Log("Downloading CrispASR " + CrispTag + " (" + build + ") from " + url);
+        if (!DownloadFile(url, zipPart, 1024 * 1024))
+        {
+            Log("ERROR: Failed to download " + assetName);
+            return null;
+        }
+
+        try
+        {
+            if (Directory.Exists(tmpExtract)) Directory.Delete(tmpExtract, true);
+            ZipFile.ExtractToDirectory(zipPart, tmpExtract);
+
+            string sourceDir = tmpExtract;
+            if (!File.Exists(Path.Combine(sourceDir, "crispasr.exe")))
+            {
+                foreach (string sub in Directory.GetDirectories(tmpExtract))
+                {
+                    if (File.Exists(Path.Combine(sub, "crispasr.exe")))
+                    {
+                        sourceDir = sub;
+                        break;
+                    }
+                }
+            }
+
+            if (!File.Exists(Path.Combine(sourceDir, "crispasr.exe")))
+            {
+                Log("ERROR: crispasr.exe missing after extracting " + assetName);
+                return null;
+            }
+
+            if (Directory.Exists(targetDir)) Directory.Delete(targetDir, true);
+            CopyDirectoryRecursive(sourceDir, targetDir);
+            Log("CrispASR (" + build + ") ready at: " + targetExe);
+            return targetExe;
+        }
+        catch (Exception ex)
+        {
+            Log("ERROR extracting CrispASR zip: " + ex.Message);
+            return null;
+        }
+        finally
+        {
+            try { if (File.Exists(zipPart)) File.Delete(zipPart); } catch { }
+            try { if (Directory.Exists(tmpExtract)) Directory.Delete(tmpExtract, true); } catch { }
+        }
+    }
+
     static string FindExistingLocalModel()
     {
         var candidates = new List<string>();
@@ -232,7 +505,6 @@ static class SetupHelper
         string existingIniModel = ReadIniValue(IniPath, "model_path");
         if (!string.IsNullOrWhiteSpace(existingIniModel)) candidates.Add(existingIniModel);
 
-        // Scan C:\Users\*\.gemini\antigravity\scratch\potplayer-cohere-transcribe2\models\...
         try
         {
             string usersRoot = Path.Combine(Path.GetPathRoot(Environment.SystemDirectory), "Users");
@@ -258,65 +530,6 @@ static class SetupHelper
         return null;
     }
 
-    static bool DownloadWithCurl(string url, string partPath)
-    {
-        try
-        {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "curl.exe",
-                Arguments = "-L -f -C - --retry 3 --retry-delay 3 -o \"" + partPath + "\" \"" + url + "\"",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            using (var p = Process.Start(psi))
-            {
-                string err = p.StandardError.ReadToEnd();
-                p.WaitForExit();
-                if (p.ExitCode == 0 && File.Exists(partPath) && new FileInfo(partPath).Length == ExpectedModelSize)
-                    return true;
-                Log("curl.exe failed (exit=" + p.ExitCode + "): " + err);
-            }
-        }
-        catch (Exception ex)
-        {
-            Log("curl.exe exception: " + ex.Message);
-        }
-        return false;
-    }
-
-    static bool DownloadWithDotNet(string url, string partPath)
-    {
-        try
-        {
-            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
-            var req = (HttpWebRequest)WebRequest.Create(url);
-            req.UserAgent = "PotPlayerCohereTranscribe2Setup/1.0";
-            req.AllowAutoRedirect = true;
-            req.Timeout = 30000;
-            req.ReadWriteTimeout = 60000;
-            using (var resp = (HttpWebResponse)req.GetResponse())
-            using (var stream = resp.GetResponseStream())
-            using (var fs = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                byte[] buf = new byte[1024 * 1024];
-                int read;
-                while ((read = stream.Read(buf, 0, buf.Length)) > 0)
-                {
-                    fs.Write(buf, 0, read);
-                }
-            }
-            return File.Exists(partPath) && new FileInfo(partPath).Length == ExpectedModelSize;
-        }
-        catch (Exception ex)
-        {
-            Log(".NET download exception: " + ex.Message);
-            return false;
-        }
-    }
-
     static bool EnsureModelReady(string targetModelPath)
     {
         if (File.Exists(targetModelPath) && new FileInfo(targetModelPath).Length == ExpectedModelSize)
@@ -338,16 +551,15 @@ static class SetupHelper
 
         string partPath = targetModelPath + ".part";
         Log("Downloading Cohere Transcribe 2 (2B Q8_0, ~2.15 GiB) from " + ModelUrl);
-        bool ok = DownloadWithCurl(ModelUrl, partPath);
-        if (!ok)
-        {
-            Log("Retrying model download using .NET HttpWebRequest...");
-            ok = DownloadWithDotNet(ModelUrl, partPath);
-        }
-
-        if (!ok)
+        if (!DownloadFile(ModelUrl, partPath, ExpectedModelSize))
         {
             Log("ERROR: Model download or size verification failed (expected " + ExpectedModelSize + " bytes).");
+            return false;
+        }
+
+        if (new FileInfo(partPath).Length != ExpectedModelSize)
+        {
+            Log("ERROR: Downloaded model size mismatch.");
             return false;
         }
 
@@ -357,14 +569,15 @@ static class SetupHelper
         return true;
     }
 
-    static int DoInstall(string installDir, string potOverride)
+    static int DoInstall(string installDir, string potOverride, string buildOverride)
     {
         Directory.CreateDirectory(ProgramDataDir);
         Directory.CreateDirectory(ModelsDir);
+        Directory.CreateDirectory(CrispRootDir);
         Directory.CreateDirectory(LogsDir);
         GrantUsersModifyOnDirectory(LogsDir);
 
-        Log("=== SetupHelper install start: installDir=" + installDir + ", potOverride=" + potOverride);
+        Log("=== SetupHelper v1.1.0 install start: installDir=" + installDir + ", potOverride=" + potOverride + ", buildOverride=" + buildOverride);
 
         string potDir = FindPotPlayerDir(potOverride);
         if (string.IsNullOrEmpty(potDir))
@@ -373,6 +586,17 @@ static class SetupHelper
             return 2;
         }
         Log("Detected PotPlayer directory: " + potDir);
+
+        GpuProfile gpu = DetectGpuProfile(buildOverride);
+        Log(string.Format(CultureInfo.InvariantCulture,
+            "GPU profile: compute_cap={0:F1}, vram_mib={1}, build={2}, use_gpu={3}, batch_size={4}",
+            gpu.ComputeCap, gpu.VramMiB, gpu.Build, gpu.UseGpu, gpu.BatchSize));
+
+        string crispExe = EnsureCrispAsrReady(gpu.Build);
+        if (string.IsNullOrEmpty(crispExe))
+        {
+            return 5;
+        }
 
         string targetModel = Path.Combine(ModelsDir, ModelFileName);
         if (!EnsureModelReady(targetModel))
@@ -408,13 +632,10 @@ static class SetupHelper
         File.Copy(sourceShim, deployedExe, true);
         Log("Deployed shim -> " + deployedExe);
 
-        string crispExe = Path.Combine(installDir, @"crispasr\crispasr.exe");
         string vadModel = Path.Combine(installDir, @"models\ggml-silero-v6.3.0.bin");
         int threads = Math.Min(16, Math.Max(4, Environment.ProcessorCount / 2));
 
-        // Preserve user settings if an existing ProgramData ini already exists; otherwise write clean defaults
         string transcriptMode = ReadIniValue(IniPath, "transcript_mode") ?? "clean";
-        string useGpu = ReadIniValue(IniPath, "use_gpu") ?? "false";
         string iniThreads = ReadIniValue(IniPath, "threads") ?? threads.ToString();
         string useVad = ReadIniValue(IniPath, "use_vad") ?? "false";
         string extraArgs = ReadIniValue(IniPath, "extra_args") ?? "-sp -ml 70 --flush-after 1";
@@ -429,7 +650,8 @@ static class SetupHelper
             "vad_model_path=" + vadModel,
             "backend=auto",
             "transcript_mode=" + transcriptMode,
-            "use_gpu=" + useGpu,
+            "use_gpu=" + (gpu.UseGpu ? "true" : "false"),
+            "batch_size=" + gpu.BatchSize.ToString(),
             "threads=" + iniThreads,
             "use_vad=" + useVad,
             "extra_args=" + extraArgs,
@@ -449,7 +671,7 @@ static class SetupHelper
             "backup_exe=" + backupExe
         };
         File.WriteAllLines(StatePath, stateLines, new UTF8Encoding(false));
-        Log("=== SetupHelper install complete ===");
+        Log("=== SetupHelper v1.1.0 install complete ===");
         return 0;
     }
 
@@ -493,26 +715,44 @@ static class SetupHelper
         }
 
         try { if (File.Exists(StatePath)) File.Delete(StatePath); } catch { }
-        Log("Preserved model cache in: " + ModelsDir);
+        Log("Preserved model/runtime cache in: " + ProgramDataDir);
         Log("=== SetupHelper uninstall complete ===");
         return 0;
     }
 
     static int Main(string[] args)
     {
-        if (args.Length < 2)
+        if (args.Length < 1)
         {
-            Console.Error.WriteLine("Usage: SetupHelper.exe <install|uninstall> <InstallDir> [PotPlayerDir]");
+            Console.Error.WriteLine("Usage: SetupHelper.exe <install|uninstall|detect> ...");
             return 1;
         }
 
         string mode = args[0].Trim().ToLowerInvariant();
-        string installDir = CleanDirArg(args[1]);
-        string potOverride = args.Length >= 3 ? args[2] : "";
 
         try
         {
-            if (mode == "install") return DoInstall(installDir, potOverride);
+            if (mode == "detect")
+            {
+                string ov = args.Length >= 2 ? args[1] : "";
+                GpuProfile gp = DetectGpuProfile(ov);
+                Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                    "build={0} use_gpu={1} batch_size={2} compute_cap={3:F1} vram_mib={4}",
+                    gp.Build, gp.UseGpu ? "true" : "false", gp.BatchSize, gp.ComputeCap, gp.VramMiB));
+                return 0;
+            }
+
+            if (args.Length < 2)
+            {
+                Console.Error.WriteLine("Usage: SetupHelper.exe <install|uninstall> <InstallDir> [PotPlayerDir] [CrispAsrBuild]");
+                return 1;
+            }
+
+            string installDir = CleanDirArg(args[1]);
+            string potOverride = args.Length >= 3 ? args[2] : "";
+            string buildOverride = args.Length >= 4 ? args[3] : "auto";
+
+            if (mode == "install") return DoInstall(installDir, potOverride, buildOverride);
             if (mode == "uninstall") return DoUninstall(installDir);
             Console.Error.WriteLine("Unknown mode: " + mode);
             return 1;

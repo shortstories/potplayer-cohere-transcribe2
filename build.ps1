@@ -9,13 +9,12 @@ Push-Location $Root
 try {
     $WixDir = Join-Path $Root "tools\wix314"
     $PayloadDir = Join-Path $Root "installer\payload"
-    $CrispDir = Join-Path $PayloadDir "crispasr"
     $ModelsDir = Join-Path $PayloadDir "models"
     $ShimDir = Join-Path $PayloadDir "shim"
     $ObjDir = Join-Path $Root "installer\obj"
     $DistDir = Join-Path $Root "dist"
 
-    New-Item -ItemType Directory -Force -Path $WixDir, $CrispDir, $ModelsDir, $ShimDir, $ObjDir, $DistDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $WixDir, $ModelsDir, $ShimDir, $ObjDir, $DistDir | Out-Null
 
     if (-not (Test-Path (Join-Path $WixDir "candle.exe"))) {
         Write-Host "Downloading WiX Toolset v3.14..."
@@ -24,25 +23,6 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Failed to download WiX 3.14" }
         Expand-Archive -Path $wixZip -DestinationPath $WixDir -Force
         Remove-Item $wixZip -Force
-    }
-
-    if (-not (Test-Path (Join-Path $CrispDir "crispasr.exe"))) {
-        Write-Host "Downloading CrispASR v0.8.57 (Windows x64 CPU)..."
-        $crispZip = Join-Path $Root "installer\crispasr-cpu.zip"
-        $tmpExtract = Join-Path $PayloadDir "_crisp_tmp"
-        New-Item -ItemType Directory -Force -Path $tmpExtract | Out-Null
-        curl.exe -L -f -o $crispZip "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.57/crispasr-windows-x86_64-cpu.zip"
-        if ($LASTEXITCODE -ne 0) { throw "Failed to download CrispASR" }
-        Expand-Archive -Path $crispZip -DestinationPath $tmpExtract -Force
-        Remove-Item $crispZip -Force
-
-        $nested = Get-ChildItem $tmpExtract -Directory | Select-Object -First 1
-        if ($nested -and (Test-Path (Join-Path $nested.FullName "crispasr.exe"))) {
-            Copy-Item (Join-Path $nested.FullName "*") $CrispDir -Recurse -Force
-        } else {
-            Copy-Item (Join-Path $tmpExtract "*") $CrispDir -Recurse -Force
-        }
-        Remove-Item $tmpExtract -Recurse -Force
     }
 
     $vadBin = Join-Path $ModelsDir "ggml-silero-v6.3.0.bin"
@@ -60,14 +40,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Shim compilation failed" }
 
     Write-Host "Compiling SetupHelper.exe..."
-    & $csc /nologo /target:exe /optimize+ /platform:x64 /out:(Join-Path $PayloadDir "SetupHelper.exe") (Join-Path $Root "installer\src\SetupHelper.cs")
+    & $csc /nologo /target:exe /optimize+ /platform:x64 /reference:System.IO.Compression.FileSystem.dll /out:(Join-Path $PayloadDir "SetupHelper.exe") (Join-Path $Root "installer\src\SetupHelper.cs")
     if ($LASTEXITCODE -ne 0) { throw "SetupHelper compilation failed" }
 
     Write-Host "Building MSI with WiX v3.14..."
     & (Join-Path $WixDir "candle.exe") -nologo -arch x64 -ext WixUIExtension -ext WixUtilExtension -out (Join-Path $ObjDir "Product.wixobj") (Join-Path $Root "installer\Product.wxs")
     if ($LASTEXITCODE -ne 0) { throw "candle.exe failed" }
 
-    $msiOut = Join-Path $DistDir "PotPlayer-CohereTranscribe2-Setup-1.0.0-x64.msi"
+    $msiOut = Join-Path $DistDir "PotPlayer-CohereTranscribe2-Setup-1.1.0-x64.msi"
     $lightArgs = @("-nologo", "-ext", "WixUIExtension", "-ext", "WixUtilExtension", "-cultures:en-us")
     if ($SkipValidation) { $lightArgs += "-sval" }
     $lightArgs += @("-out", $msiOut, (Join-Path $ObjDir "Product.wixobj"))

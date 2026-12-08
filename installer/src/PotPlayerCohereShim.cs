@@ -382,6 +382,9 @@ static class PotPlayerCohereShim
 
         string pf64 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         string defaultCrisp = PickExisting(
+            Path.Combine(ProgramDataDir, @"crispasr\cuda13\crispasr.exe"),
+            Path.Combine(ProgramDataDir, @"crispasr\cuda\crispasr.exe"),
+            Path.Combine(ProgramDataDir, @"crispasr\cpu\crispasr.exe"),
             Path.Combine(pf64, @"PotPlayer Cohere Transcribe 2\crispasr\crispasr.exe"),
             Path.Combine(ExeDir, @"crispasr\crispasr.exe"));
         string defaultModel = Path.Combine(ProgramDataDir, @"models\cohere-transcribe-2-q8_0.gguf");
@@ -395,6 +398,7 @@ static class PotPlayerCohereShim
         string backend = GetCfg(cfg, "backend", "auto");
         string transcriptMode = GetCfg(cfg, "transcript_mode", "clean");
         bool useGpu = GetCfgBool(cfg, "use_gpu", false);
+        string batchSize = GetCfg(cfg, "batch_size", useGpu ? "16" : "");
         string defaultThreads = Math.Min(16, Math.Max(4, Environment.ProcessorCount / 2)).ToString();
         string threads = GetCfg(cfg, "threads", defaultThreads);
         bool useVad = GetCfgBool(cfg, "use_vad", false);
@@ -477,6 +481,11 @@ static class PotPlayerCohereShim
                 StandardErrorEncoding = Encoding.UTF8
             };
             psi.EnvironmentVariables["CRISPASR_GGUF_MMAP"] = "1";
+            int parsedBatch;
+            if (useGpu && int.TryParse(batchSize, out parsedBatch) && parsedBatch > 0)
+            {
+                psi.EnvironmentVariables["CRISPASR_COHERE_V2_BATCH"] = parsedBatch.ToString();
+            }
 
             using (var proc = new Process { StartInfo = psi })
             {

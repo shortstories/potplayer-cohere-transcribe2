@@ -569,6 +569,37 @@ static class SetupHelper
         return true;
     }
 
+    static void DeployShimToDir(string sourceShim, string slotDir, List<string> deployedList)
+    {
+        try
+        {
+            Directory.CreateDirectory(slotDir);
+            string deployedExe = Path.Combine(slotDir, "whisper-faster.exe");
+            string backupExe = Path.Combine(slotDir, "whisper-faster.exe.bak");
+
+            if (File.Exists(deployedExe))
+            {
+                if (IsOurShim(deployedExe))
+                {
+                    Log("Existing whisper-faster.exe is already our shim; preserving backup if present: " + deployedExe);
+                }
+                else if (!File.Exists(backupExe))
+                {
+                    Log("Backing up original whisper-faster.exe -> " + backupExe);
+                    File.Copy(deployedExe, backupExe, false);
+                }
+            }
+
+            File.Copy(sourceShim, deployedExe, true);
+            Log("Deployed shim -> " + deployedExe);
+            if (!deployedList.Contains(deployedExe)) deployedList.Add(deployedExe);
+        }
+        catch (Exception ex)
+        {
+            Log("WARN: Could not deploy shim to " + slotDir + ": " + ex.Message);
+        }
+    }
+
     static int DoInstall(string installDir, string potOverride, string buildOverride)
     {
         Directory.CreateDirectory(ProgramDataDir);
@@ -577,7 +608,7 @@ static class SetupHelper
         Directory.CreateDirectory(LogsDir);
         GrantUsersModifyOnDirectory(LogsDir);
 
-        Log("=== SetupHelper v1.1.0 install start: installDir=" + installDir + ", potOverride=" + potOverride + ", buildOverride=" + buildOverride);
+        Log("=== SetupHelper v1.2.3 install start: installDir=" + installDir + ", potOverride=" + potOverride + ", buildOverride=" + buildOverride);
 
         string potDir = FindPotPlayerDir(potOverride);
         if (string.IsNullOrEmpty(potDir))
@@ -604,33 +635,40 @@ static class SetupHelper
             return 4;
         }
 
-        string slotDir = Path.Combine(potDir, @"Module\Whisper\Whisper-Faster");
-        Directory.CreateDirectory(slotDir);
-        string deployedExe = Path.Combine(slotDir, "whisper-faster.exe");
-        string backupExe = Path.Combine(slotDir, "whisper-faster.exe.bak");
         string sourceShim = Path.Combine(installDir, @"shim\whisper-faster.exe");
-
         if (!File.Exists(sourceShim))
         {
             Log("ERROR: Source shim missing: " + sourceShim);
             return 3;
         }
 
-        if (File.Exists(deployedExe))
+        string moduleSlotDir = Path.Combine(potDir, @"Module\Whisper\Whisper-Faster");
+        string primaryBackup = Path.Combine(moduleSlotDir, "whisper-faster.exe.bak");
+        var deployedExes = new List<string>();
+
+        DeployShimToDir(sourceShim, moduleSlotDir, deployedExes);
+        DeployShimToDir(sourceShim, Path.Combine(potDir, @"Engine\Whisper-Faster"), deployedExes);
+
+        try
         {
-            if (IsOurShim(deployedExe))
+            string usersRoot = Path.Combine(Path.GetPathRoot(Environment.SystemDirectory), "Users");
+            if (Directory.Exists(usersRoot))
             {
-                Log("Existing whisper-faster.exe is already our shim; preserving backup if present.");
-            }
-            else if (!File.Exists(backupExe))
-            {
-                Log("Backing up original whisper-faster.exe -> " + backupExe);
-                File.Copy(deployedExe, backupExe, false);
+                foreach (string userDir in Directory.GetDirectories(usersRoot))
+                {
+                    string roaming = Path.Combine(userDir, @"AppData\Roaming");
+                    if (Directory.Exists(Path.Combine(roaming, "PotPlayer64")))
+                    {
+                        DeployShimToDir(sourceShim, Path.Combine(roaming, @"PotPlayer64\Engine\Whisper-Faster"), deployedExes);
+                    }
+                    if (Directory.Exists(Path.Combine(roaming, "PotPlayerMini64")))
+                    {
+                        DeployShimToDir(sourceShim, Path.Combine(roaming, @"PotPlayerMini64\Engine\Whisper-Faster"), deployedExes);
+                    }
+                }
             }
         }
-
-        File.Copy(sourceShim, deployedExe, true);
-        Log("Deployed shim -> " + deployedExe);
+        catch { }
 
         string sourceTranslateAs = Path.Combine(installDir, @"extension\SubtitleTranslate - OpenAI Compatible.as");
         string deployedTranslateAs = "";
@@ -667,7 +705,7 @@ static class SetupHelper
             "use_vad=" + useVad,
             "extra_args=" + extraArgs,
             "default_language=" + defLang,
-            "fallback_exe=" + backupExe,
+            "fallback_exe=" + primaryBackup,
             "use_fallback=" + useFallback,
             "log_file=" + Path.Combine(LogsDir, "shim.log")
         };
@@ -678,12 +716,13 @@ static class SetupHelper
         var stateLines = new[]
         {
             "potplayer_dir=" + potDir,
-            "deployed_exe=" + deployedExe,
-            "backup_exe=" + backupExe,
+            "deployed_exe=" + Path.Combine(moduleSlotDir, "whisper-faster.exe"),
+            "deployed_exes=" + string.Join("|", deployedExes.ToArray()),
+            "backup_exe=" + primaryBackup,
             "deployed_translate_as=" + deployedTranslateAs
         };
         File.WriteAllLines(StatePath, stateLines, new UTF8Encoding(false));
-        Log("=== SetupHelper v1.1.0 install complete ===");
+        Log("=== SetupHelper v1.2.3 install complete ===");
         return 0;
     }
 
@@ -691,38 +730,49 @@ static class SetupHelper
     {
         Log("=== SetupHelper uninstall start: installDir=" + installDir);
 
+        string deployedExesRaw = ReadIniValue(StatePath, "deployed_exes");
         string deployedExe = ReadIniValue(StatePath, "deployed_exe");
-        string backupExe = ReadIniValue(StatePath, "backup_exe");
-        if (string.IsNullOrWhiteSpace(deployedExe))
+        var targets = new List<string>();
+        if (!string.IsNullOrWhiteSpace(deployedExesRaw))
+        {
+            foreach (string part in deployedExesRaw.Split('|'))
+            {
+                if (!string.IsNullOrWhiteSpace(part) && !targets.Contains(part)) targets.Add(part);
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(deployedExe) && !targets.Contains(deployedExe)) targets.Add(deployedExe);
+
+        if (targets.Count == 0)
         {
             string potDir = FindPotPlayerDir("");
             if (!string.IsNullOrEmpty(potDir))
             {
-                string slotDir = Path.Combine(potDir, @"Module\Whisper\Whisper-Faster");
-                deployedExe = Path.Combine(slotDir, "whisper-faster.exe");
-                backupExe = Path.Combine(slotDir, "whisper-faster.exe.bak");
+                targets.Add(Path.Combine(potDir, @"Module\Whisper\Whisper-Faster\whisper-faster.exe"));
+                targets.Add(Path.Combine(potDir, @"Engine\Whisper-Faster\whisper-faster.exe"));
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(deployedExe) && File.Exists(deployedExe))
+        foreach (string exeTarget in targets)
         {
-            if (IsOurShim(deployedExe))
+            if (string.IsNullOrWhiteSpace(exeTarget) || !File.Exists(exeTarget)) continue;
+            string bak = exeTarget + ".bak";
+            if (IsOurShim(exeTarget))
             {
-                if (!string.IsNullOrWhiteSpace(backupExe) && File.Exists(backupExe))
+                if (File.Exists(bak))
                 {
-                    Log("Restoring backup: " + backupExe + " -> " + deployedExe);
-                    File.Copy(backupExe, deployedExe, true);
-                    File.Delete(backupExe);
+                    Log("Restoring backup: " + bak + " -> " + exeTarget);
+                    File.Copy(bak, exeTarget, true);
+                    File.Delete(bak);
                 }
                 else
                 {
-                    Log("Removing deployed shim (no backup present): " + deployedExe);
-                    File.Delete(deployedExe);
+                    Log("Removing deployed shim (no backup present): " + exeTarget);
+                    File.Delete(exeTarget);
                 }
             }
             else
             {
-                Log("deployed_exe is not our shim, leaving untouched: " + deployedExe);
+                Log("Target is not our shim, leaving untouched: " + exeTarget);
             }
         }
 

@@ -3,8 +3,11 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Net;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 
 static class PotPlayerCohereShim
 {
@@ -60,14 +63,14 @@ static class PotPlayerCohereShim
     static Dictionary<string, string> LoadConfig()
     {
         var cfg = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        string[] candidates = new[]
-        {
-            Path.Combine(LocalAppDataDir, "cohere-shim.ini"),
-            Path.Combine(ProgramDataDir, "cohere-shim.ini"),
-            Path.Combine(ExeDir, "cohere-shim.ini")
-        };
+        var candList = new List<string>();
+        string envCfg = Environment.GetEnvironmentVariable("COHERE_SHIM_CONFIG");
+        if (!string.IsNullOrWhiteSpace(envCfg)) candList.Add(envCfg.Trim());
+        candList.Add(Path.Combine(LocalAppDataDir, "cohere-shim.ini"));
+        candList.Add(Path.Combine(ProgramDataDir, "cohere-shim.ini"));
+        candList.Add(Path.Combine(ExeDir, "cohere-shim.ini"));
 
-        foreach (string path in candidates)
+        foreach (string path in candList)
         {
             if (!File.Exists(path)) continue;
             try
@@ -603,13 +606,12 @@ static class PotPlayerCohereShim
         return string.Format(CultureInfo.InvariantCulture, "{0:D2}:{1:D2}:{2:D2},{3:D3}", hours, mins, secs, millis);
     }
 
-    static string BuildSrtFromCrispJson(string jsonPath, int maxLineChars, int pauseSplitMs, int maxCueMs, out int cueCount)
+    static List<SrtCue> BuildCuesFromCrispJson(string jsonPath, int maxLineChars, int pauseSplitMs, int maxCueMs)
     {
-        cueCount = 0;
         string jsonText = File.ReadAllText(jsonPath, Encoding.UTF8);
         var root = new CrispJsonParser(jsonText).Parse() as Dictionary<string, object>;
         var transcription = GetJsonArr(root, "transcription");
-        if (transcription == null || transcription.Count == 0) return "";
+        if (transcription == null || transcription.Count == 0) return new List<SrtCue>();
 
         var cues = new List<SrtCue>();
 
@@ -783,7 +785,7 @@ static class PotPlayerCohereShim
             }
         }
 
-        if (cues.Count == 0) return "";
+        if (cues.Count == 0) return cues;
 
         cues.Sort((a, b) => a.Start.CompareTo(b.Start));
         for (int i = 0; i < cues.Count; i++)
@@ -816,6 +818,12 @@ static class PotPlayerCohereShim
             }
         }
 
+        return cues;
+    }
+
+    static string FormatSrt(List<SrtCue> cues)
+    {
+        if (cues == null || cues.Count == 0) return "";
         var srt = new StringBuilder();
         for (int i = 0; i < cues.Count; i++)
         {
@@ -826,8 +834,841 @@ static class PotPlayerCohereShim
                .Append("\r\n");
             srt.Append(cues[i].Text).Append("\r\n\r\n");
         }
-        cueCount = cues.Count;
         return srt.ToString();
+    }
+
+    static int ParseSrtTimestampMs(string ts)
+    {
+        if (string.IsNullOrWhiteSpace(ts)) return 0;
+        var m = Regex.Match(ts.Trim(), @"^(\d+):(\d{2}):(\d{2})[,.](\d{1,3})$");
+        if (!m.Success) return 0;
+        int h = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+        int min = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
+        int s = int.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture);
+        int ms = int.Parse(m.Groups[4].Value.PadRight(3, '0'), CultureInfo.InvariantCulture);
+        return ((h * 60 + min) * 60 + s) * 1000 + ms;
+    }
+
+    static List<SrtCue> ParseSrtFile(string srtPath)
+    {
+        var cues = new List<SrtCue>();
+        string content = File.ReadAllText(srtPath, Encoding.UTF8);
+        string[] blocks = Regex.Split(content.Replace("\r\n", "\n"), @"\n{2,}");
+        foreach (string rawBlock in blocks)
+        {
+            string block = rawBlock.Trim();
+            if (block.Length == 0) continue;
+            string[] lines = block.Split('\n');
+            int tsIdx = -1;
+            for (int i = 0; i < lines.Length && i < 3; i++)
+            {
+                if (lines[i].Contains("-->")) { tsIdx = i; break; }
+            }
+            if (tsIdx < 0) continue;
+            string[] parts = lines[tsIdx].Split(new[] { "-->" }, StringSplitOptions.None);
+            if (parts.Length < 2) continue;
+            int start = ParseSrtTimestampMs(parts[0]);
+            int end = ParseSrtTimestampMs(parts[1].Trim().Split(' ')[0]);
+            var textSb = new StringBuilder();
+            for (int i = tsIdx + 1; i < lines.Length; i++)
+            {
+                if (textSb.Length > 0) textSb.Append("\n");
+                textSb.Append(lines[i].TrimEnd());
+            }
+            string txt = textSb.ToString().Trim();
+            if (txt.Length > 0)
+            {
+                cues.Add(new SrtCue { Start = start, End = Math.Max(start + 50, end), Text = txt });
+            }
+        }
+        return cues;
+    }
+
+    sealed class OpenAiTranslateConfig
+    {
+        public string ChatUrl;
+        public string ModelsUrl;
+        public string Model;
+        public string ApiKey;
+        public bool DisableThinking;
+    }
+
+    static void NormalizeOpenAiUrls(string rawInput, out string chatUrl, out string modelsUrl)
+    {
+        chatUrl = "";
+        modelsUrl = "";
+        if (string.IsNullOrWhiteSpace(rawInput)) return;
+
+        string u = rawInput.Trim();
+        int pipe = u.IndexOf('|');
+        if (pipe > 0) u = u.Substring(0, pipe).Trim();
+        u = u.TrimEnd('/');
+        if (u.Length == 0) return;
+
+        if (!u.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            && !u.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            u = "http://" + u;
+        }
+
+        if (u.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+        {
+            chatUrl = u;
+            string b = u.Substring(0, u.Length - "/chat/completions".Length);
+            modelsUrl = b + "/models";
+        }
+        else if (u.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+        {
+            chatUrl = u + "/chat/completions";
+            modelsUrl = u + "/models";
+        }
+        else
+        {
+            chatUrl = u + "/v1/chat/completions";
+            modelsUrl = u + "/v1/models";
+        }
+    }
+
+    static OpenAiTranslateConfig LoadOpenAiConfig(Dictionary<string, string> cfg)
+    {
+        string url = GetCfg(cfg, "translate_api_url", "");
+        string model = GetCfg(cfg, "translate_api_model", "");
+        string apiKey = GetCfg(cfg, "translate_api_key", "");
+        string disThink = GetCfg(cfg, "translate_disable_thinking", "");
+
+        if (string.IsNullOrEmpty(url))
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            string[] iniCandidates = new[]
+            {
+                Path.Combine(appData, @"PotPlayer64\openai-translate.ini"),
+                Path.Combine(appData, @"PotPlayerMini64\openai-translate.ini"),
+                Path.Combine(ProgramDataDir, "openai-translate.ini"),
+                Path.Combine(LocalAppDataDir, "openai-translate.ini")
+            };
+            foreach (string iniPath in iniCandidates)
+            {
+                if (!File.Exists(iniPath)) continue;
+                try
+                {
+                    var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (string rawLine in File.ReadAllLines(iniPath, Encoding.UTF8))
+                    {
+                        string line = rawLine.Trim();
+                        if (line.Length == 0 || line.StartsWith("#") || line.StartsWith(";")) continue;
+                        int eq = line.IndexOf('=');
+                        if (eq <= 0) continue;
+                        map[line.Substring(0, eq).Trim()] = line.Substring(eq + 1).Trim();
+                    }
+                    string fUrl;
+                    if (map.TryGetValue("url", out fUrl) && !string.IsNullOrEmpty(fUrl))
+                    {
+                        url = fUrl;
+                        string v;
+                        if (string.IsNullOrEmpty(model) && map.TryGetValue("model", out v)) model = v;
+                        if (string.IsNullOrEmpty(apiKey) && map.TryGetValue("api_key", out v)) apiKey = v;
+                        if (string.IsNullOrEmpty(disThink) && map.TryGetValue("disable_thinking", out v)) disThink = v;
+                        break;
+                    }
+                }
+                catch { }
+            }
+        }
+
+        string chatUrl, modelsUrl;
+        NormalizeOpenAiUrls(url, out chatUrl, out modelsUrl);
+        bool disableThinking = true;
+        if (!string.IsNullOrEmpty(disThink))
+        {
+            disableThinking = disThink.Equals("true", StringComparison.OrdinalIgnoreCase)
+                || disThink.Equals("1", StringComparison.OrdinalIgnoreCase)
+                || disThink.Equals("yes", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return new OpenAiTranslateConfig
+        {
+            ChatUrl = chatUrl,
+            ModelsUrl = modelsUrl,
+            Model = model ?? "",
+            ApiKey = apiKey ?? "",
+            DisableThinking = disableThinking
+        };
+    }
+
+    static string NormalizeTargetLangCode(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "ko";
+        string t = raw.Trim().ToLowerInvariant();
+        if (t == "ko" || t == "kor" || t == "korean" || t == "한국어") return "ko";
+        if (t == "ja" || t == "jpn" || t == "japanese" || t == "일본어" || t == "日本語") return "ja";
+        if (t == "en" || t == "eng" || t == "english" || t == "영어") return "en";
+        if (t == "zh" || t == "zho" || t == "chinese" || t == "중국어" || t == "中文") return "zh";
+        return t;
+    }
+
+    static string TargetLangEnglishName(string iso)
+    {
+        if (iso == "ko") return "Korean";
+        if (iso == "ja") return "Japanese";
+        if (iso == "en") return "English";
+        if (iso == "zh") return "Chinese";
+        return iso;
+    }
+
+    static bool IsAlreadyTargetLanguage(List<SrtCue> cues, string targetIso)
+    {
+        int totalLetters = 0;
+        int hangul = 0;
+        int kana = 0;
+        int asciiLatin = 0;
+        int nonAsciiLetter = 0;
+
+        foreach (SrtCue c in cues)
+        {
+            if (string.IsNullOrEmpty(c.Text)) continue;
+            for (int i = 0; i < c.Text.Length; i++)
+            {
+                char ch = c.Text[i];
+                if (!char.IsLetter(ch)) continue;
+                totalLetters++;
+                if (ch >= '\uAC00' && ch <= '\uD7AF') hangul++;
+                else if (ch >= '\u3040' && ch <= '\u30FF') kana++;
+                else if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) asciiLatin++;
+                else nonAsciiLetter++;
+            }
+        }
+        if (totalLetters < 10) return false;
+
+        if (targetIso == "ko") return ((double)hangul / totalLetters) >= 0.45;
+        if (targetIso == "ja") return ((double)kana / totalLetters) >= 0.25;
+        if (targetIso == "en") return ((double)asciiLatin / totalLetters) >= 0.85 && ((double)nonAsciiLetter / totalLetters) < 0.05;
+        return false;
+    }
+
+    static string JsonEscape(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        var sb = new StringBuilder(s.Length + 16);
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            switch (c)
+            {
+                case '\\': sb.Append("\\\\"); break;
+                case '"': sb.Append("\\\""); break;
+                case '\b': sb.Append("\\b"); break;
+                case '\f': sb.Append("\\f"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\t': sb.Append("\\t"); break;
+                default:
+                    if (c < 0x20) sb.AppendFormat(CultureInfo.InvariantCulture, "\\u{0:X4}", (int)c);
+                    else sb.Append(c);
+                    break;
+            }
+        }
+        return sb.ToString();
+    }
+
+    static string CleanTranslationOutput(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        string res = Regex.Replace(text, @"<think>[\s\S]*?</think>", "", RegexOptions.IgnoreCase);
+        res = Regex.Replace(res, @"<think>[\s\S]*$", "", RegexOptions.IgnoreCase);
+        res = res.Replace("<|plamo:tag|>", "").Replace("<|plamo:bos|>", "").Replace("[end of text]", "");
+        return res.Trim();
+    }
+
+    static string HttpGetJson(string url, string apiKey, int timeoutMs, out int httpStatus)
+    {
+        httpStatus = 0;
+        var req = (HttpWebRequest)WebRequest.Create(url);
+        req.Method = "GET";
+        req.Timeout = timeoutMs;
+        req.ReadWriteTimeout = timeoutMs;
+        req.UserAgent = "PotPlayer-Cohere-Transcribe2/1.0";
+        if (!string.IsNullOrEmpty(apiKey))
+        {
+            req.Headers["Authorization"] = "Bearer " + apiKey;
+        }
+        try
+        {
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            using (var reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+            {
+                httpStatus = (int)resp.StatusCode;
+                return reader.ReadToEnd();
+            }
+        }
+        catch (WebException ex)
+        {
+            if (ex.Response != null)
+            {
+                using (var errResp = (HttpWebResponse)ex.Response)
+                {
+                    httpStatus = (int)errResp.StatusCode;
+                    try
+                    {
+                        using (var reader = new StreamReader(errResp.GetResponseStream(), Encoding.UTF8))
+                        {
+                            return reader.ReadToEnd();
+                        }
+                    }
+                    catch { }
+                }
+            }
+            return "";
+        }
+    }
+
+    static string HttpPostJson(string url, string apiKey, string jsonBody, int timeoutMs, out int httpStatus)
+    {
+        httpStatus = 0;
+        byte[] payload = Encoding.UTF8.GetBytes(jsonBody);
+        var req = (HttpWebRequest)WebRequest.Create(url);
+        req.Method = "POST";
+        req.ContentType = "application/json; charset=utf-8";
+        req.ContentLength = payload.Length;
+        req.Timeout = timeoutMs;
+        req.ReadWriteTimeout = timeoutMs;
+        req.UserAgent = "PotPlayer-Cohere-Transcribe2/1.0";
+        if (!string.IsNullOrEmpty(apiKey))
+        {
+            req.Headers["Authorization"] = "Bearer " + apiKey;
+        }
+        try
+        {
+            using (var reqStream = req.GetRequestStream())
+            {
+                reqStream.Write(payload, 0, payload.Length);
+            }
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            using (var reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+            {
+                httpStatus = (int)resp.StatusCode;
+                return reader.ReadToEnd();
+            }
+        }
+        catch (WebException ex)
+        {
+            if (ex.Response != null)
+            {
+                using (var errResp = (HttpWebResponse)ex.Response)
+                {
+                    httpStatus = (int)errResp.StatusCode;
+                    try
+                    {
+                        using (var reader = new StreamReader(errResp.GetResponseStream(), Encoding.UTF8))
+                        {
+                            return reader.ReadToEnd();
+                        }
+                    }
+                    catch { }
+                }
+            }
+            return "";
+        }
+    }
+
+    static bool ProbeLanEndpoint(OpenAiTranslateConfig oai, int timeoutMs)
+    {
+        if (oai == null || string.IsNullOrEmpty(oai.ChatUrl)) return false;
+        int status;
+        string body = HttpGetJson(oai.ModelsUrl, oai.ApiKey, timeoutMs, out status);
+        if (status >= 200 && status < 300)
+        {
+            if (string.IsNullOrEmpty(oai.Model) && !string.IsNullOrEmpty(body))
+            {
+                try
+                {
+                    var root = new CrispJsonParser(body).Parse() as Dictionary<string, object>;
+                    var data = GetJsonArr(root, "data");
+                    if (data != null && data.Count > 0)
+                    {
+                        var first = data[0] as Dictionary<string, object>;
+                        string id = GetJsonStr(first, "id");
+                        if (!string.IsNullOrEmpty(id)) oai.Model = id;
+                    }
+                }
+                catch { }
+            }
+            return true;
+        }
+        return status >= 300 && status < 500;
+    }
+
+    static string ExtractChatCompletionText(string json)
+    {
+        if (string.IsNullOrEmpty(json)) return "";
+        try
+        {
+            var root = new CrispJsonParser(json).Parse() as Dictionary<string, object>;
+            var choices = GetJsonArr(root, "choices");
+            if (choices == null || choices.Count == 0) return "";
+            var first = choices[0] as Dictionary<string, object>;
+            var msg = GetJsonObj(first, "message");
+            if (msg != null)
+            {
+                string content = GetJsonStr(msg, "content");
+                if (!string.IsNullOrEmpty(content)) return content;
+            }
+            return GetJsonStr(first, "text");
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    static string[] ParseNumberedTranslations(string rawText, int expectedCount)
+    {
+        var result = new string[expectedCount];
+        string cleaned = CleanTranslationOutput(rawText);
+        if (string.IsNullOrEmpty(cleaned)) return result;
+
+        if (expectedCount == 1)
+        {
+            string single = Regex.Replace(cleaned, @"^\s*\[?\d+\]?\s*[.)：:\]]\s*", "");
+            single = Regex.Replace(single, @"\s*\r?\n\s*", " ").Trim();
+            if (single.Length > 0) result[0] = single;
+            return result;
+        }
+
+        string[] lines = cleaned.Replace("\r\n", "\n").Split('\n');
+        var nonEmpty = new List<string>();
+        int matchedCount = 0;
+
+        foreach (string rawLine in lines)
+        {
+            string line = rawLine.Trim();
+            if (line.Length == 0) continue;
+            nonEmpty.Add(line);
+
+            var m = Regex.Match(line, @"^\s*\[?(\d+)\]?\s*[.)：:\]]\s*(.+)$");
+            if (!m.Success) m = Regex.Match(line, @"^\s*\[(\d+)\]\s+(.+)$");
+            if (m.Success)
+            {
+                int idx;
+                if (int.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out idx)
+                    && idx >= 1 && idx <= expectedCount)
+                {
+                    string val = m.Groups[2].Value.Trim();
+                    if (val.Length > 0 && string.IsNullOrEmpty(result[idx - 1]))
+                    {
+                        result[idx - 1] = val;
+                        matchedCount++;
+                    }
+                }
+            }
+        }
+
+        if (matchedCount == 0 && nonEmpty.Count == expectedCount)
+        {
+            for (int i = 0; i < expectedCount; i++)
+            {
+                result[i] = nonEmpty[i];
+            }
+        }
+        return result;
+    }
+
+    static string FlattenCueText(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        return Regex.Replace(s.Trim(), @"\s*\r?\n\s*", " ").Trim();
+    }
+
+    static string CallLanChatCompletion(OpenAiTranslateConfig oai, string sysPrompt, string userPrompt, bool withNoThink, out int status)
+    {
+        string modelPart = string.IsNullOrEmpty(oai.Model) ? "" : "\"model\":\"" + JsonEscape(oai.Model) + "\",";
+        string ctkPart = withNoThink ? "\"chat_template_kwargs\":{\"enable_thinking\":false}," : "";
+        string jsonBody = "{"
+            + modelPart
+            + ctkPart
+            + "\"temperature\":0.1,"
+            + "\"stream\":false,"
+            + "\"messages\":["
+            + "{\"role\":\"system\",\"content\":\"" + JsonEscape(sysPrompt) + "\"},"
+            + "{\"role\":\"user\",\"content\":\"" + JsonEscape(userPrompt) + "\"}"
+            + "]}";
+        string respJson = HttpPostJson(oai.ChatUrl, oai.ApiKey, jsonBody, 45000, out status);
+        if (status >= 200 && status < 300)
+        {
+            return ExtractChatCompletionText(respJson);
+        }
+        return "";
+    }
+
+    static int TranslateViaLanBatch(
+        List<SrtCue> cues, string[] translated, OpenAiTranslateConfig oai,
+        string targetIso, int batchSize, int concurrency, out bool lanReachable)
+    {
+        lanReachable = ProbeLanEndpoint(oai, 2000);
+        if (!lanReachable) return 0;
+
+        var pending = new List<int>();
+        for (int i = 0; i < cues.Count; i++)
+        {
+            if (string.IsNullOrEmpty(translated[i])) pending.Add(i);
+        }
+        if (pending.Count == 0) return 0;
+
+        var batches = new List<List<int>>();
+        for (int i = 0; i < pending.Count; i += batchSize)
+        {
+            int len = Math.Min(batchSize, pending.Count - i);
+            batches.Add(pending.GetRange(i, len));
+        }
+
+        string tgtName = TargetLangEnglishName(targetIso);
+        int useNoThinkFlag = oai.DisableThinking ? 1 : 0;
+        int okTotal = 0;
+        int netErrors = 0;
+
+        Parallel.For(0, batches.Count, new ParallelOptions { MaxDegreeOfParallelism = concurrency }, bIdx =>
+        {
+            List<int> chunk = batches[bIdx];
+            var sysSb = new StringBuilder();
+            sysSb.Append("You are a professional subtitle translator. Translate each numbered line below into natural ")
+                 .Append(tgtName)
+                 .Append(". Keep the exact [N] index at the start of every line, keep each line concise, preserve tone and meaning. Output ONLY the translated lines in '[N] translation' format with no extra commentary.");
+
+            int firstCueIdx = chunk[0];
+            if (firstCueIdx > 0)
+            {
+                sysSb.Append("\nPrevious dialogue context (do NOT output or translate these):");
+                int ctxStart = Math.Max(0, firstCueIdx - 3);
+                for (int k = ctxStart; k < firstCueIdx; k++)
+                {
+                    sysSb.Append("\n- ").Append(FlattenCueText(cues[k].Text));
+                }
+            }
+
+            var userSb = new StringBuilder();
+            for (int j = 0; j < chunk.Count; j++)
+            {
+                if (j > 0) userSb.Append('\n');
+                userSb.Append('[').Append(j + 1).Append("] ").Append(FlattenCueText(cues[chunk[j]].Text));
+            }
+
+            bool noThink = (Thread.VolatileRead(ref useNoThinkFlag) == 1);
+            int status;
+            string raw = CallLanChatCompletion(oai, sysSb.ToString(), userSb.ToString(), noThink, out status);
+            if (string.IsNullOrEmpty(raw) && noThink && (status == 400 || status == 422))
+            {
+                Thread.VolatileWrite(ref useNoThinkFlag, 0);
+                raw = CallLanChatCompletion(oai, sysSb.ToString(), userSb.ToString(), false, out status);
+            }
+
+            if (status == 0 || status >= 500)
+            {
+                Interlocked.Increment(ref netErrors);
+                return;
+            }
+
+            string[] parsed = ParseNumberedTranslations(raw, chunk.Count);
+            for (int j = 0; j < chunk.Count; j++)
+            {
+                if (!string.IsNullOrEmpty(parsed[j]))
+                {
+                    translated[chunk[j]] = parsed[j];
+                    Interlocked.Increment(ref okTotal);
+                }
+            }
+        });
+
+        // Retry any remaining missing individual cues if LAN is responsive
+        if (netErrors < batches.Count)
+        {
+            var missed = new List<int>();
+            for (int i = 0; i < cues.Count; i++)
+            {
+                if (string.IsNullOrEmpty(translated[i])) missed.Add(i);
+            }
+            if (missed.Count > 0 && missed.Count <= 30)
+            {
+                Parallel.For(0, missed.Count, new ParallelOptions { MaxDegreeOfParallelism = concurrency }, mIdx =>
+                {
+                    int idx = missed[mIdx];
+                    string sysPrompt = "You are a professional subtitle translator. Translate only the following subtitle line into natural "
+                        + tgtName + ". Output ONLY the translation.";
+                    bool noThink = (Thread.VolatileRead(ref useNoThinkFlag) == 1);
+                    int status;
+                    string raw = CallLanChatCompletion(oai, sysPrompt, FlattenCueText(cues[idx].Text), noThink, out status);
+                    string clean = CleanTranslationOutput(raw);
+                    clean = Regex.Replace(clean, @"^\s*\[?\d+\]?\s*[.)：:\]]\s*", "").Trim();
+                    if (!string.IsNullOrEmpty(clean))
+                    {
+                        translated[idx] = clean;
+                        Interlocked.Increment(ref okTotal);
+                    }
+                });
+            }
+        }
+
+        return okTotal;
+    }
+
+    static string RunLlamaCompletionCli(string llamaExe, string localModel, string promptText, int maxTokens)
+    {
+        string promptFile = Path.Combine(Path.GetTempPath(), "cohere-plamo-" + Guid.NewGuid().ToString("N") + ".txt");
+        try
+        {
+            File.WriteAllText(promptFile, promptText, new UTF8Encoding(false));
+            var argList = new List<string>
+            {
+                "-m", localModel,
+                "-f", promptFile,
+                "--no-display-prompt",
+                "--single-turn",
+                "-no-cnv",
+                "-c", "16384",
+                "-ngl", "99",
+                "--temp", "0",
+                "--no-warmup",
+                "-n", maxTokens.ToString(CultureInfo.InvariantCulture),
+                "-r", "<|plamo:tag|>",
+                "-r", "<|plamo:bos|>",
+                "--simple-io"
+            };
+            string argStr = string.Join(" ", argList.ConvertAll(QuoteArg).ToArray());
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = llamaExe,
+                Arguments = argStr,
+                WorkingDirectory = Path.GetDirectoryName(llamaExe),
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+
+            var outSb = new StringBuilder();
+            using (var proc = new Process { StartInfo = psi })
+            {
+                proc.ErrorDataReceived += (s, e) => { };
+                proc.Start();
+                proc.BeginErrorReadLine();
+                outSb.Append(proc.StandardOutput.ReadToEnd());
+                proc.WaitForExit();
+                if (proc.ExitCode != 0 && outSb.Length == 0)
+                {
+                    Log("WARN: llama-completion exit=" + proc.ExitCode);
+                }
+            }
+            return outSb.ToString();
+        }
+        catch (Exception ex)
+        {
+            Log("WARN: RunLlamaCompletionCli exception: " + ex.Message);
+            return "";
+        }
+        finally
+        {
+            try { if (File.Exists(promptFile)) File.Delete(promptFile); } catch { }
+        }
+    }
+
+    static int TranslateViaLocalPlamoCli(
+        List<SrtCue> cues, string[] translated, string llamaExe, string localModel,
+        string targetIso, int localBatchSize)
+    {
+        if (string.IsNullOrEmpty(llamaExe) || !File.Exists(llamaExe)
+            || string.IsNullOrEmpty(localModel) || !File.Exists(localModel))
+        {
+            Log("WARN: Local PLaMo CLI skipped (missing exe=" + llamaExe + " or model=" + localModel + ")");
+            return 0;
+        }
+
+        var pending = new List<int>();
+        for (int i = 0; i < cues.Count; i++)
+        {
+            if (string.IsNullOrEmpty(translated[i])) pending.Add(i);
+        }
+        if (pending.Count == 0) return 0;
+
+        var chunks = new List<List<int>>();
+        var cur = new List<int>();
+        int curChars = 0;
+        for (int i = 0; i < pending.Count; i++)
+        {
+            int cueIdx = pending[i];
+            int lineLen = FlattenCueText(cues[cueIdx].Text).Length + 6;
+            if (cur.Count > 0 && (cur.Count >= localBatchSize || curChars + lineLen > 4500))
+            {
+                chunks.Add(cur);
+                cur = new List<int>();
+                curChars = 0;
+            }
+            cur.Add(cueIdx);
+            curChars += lineLen;
+        }
+        if (cur.Count > 0) chunks.Add(cur);
+
+        int okTotal = 0;
+        foreach (List<int> chunk in chunks)
+        {
+            var bodySb = new StringBuilder();
+            for (int j = 0; j < chunk.Count; j++)
+            {
+                if (j > 0) bodySb.Append('\n');
+                string line = FlattenCueText(cues[chunk[j]].Text);
+                if (chunk.Count == 1) bodySb.Append(line);
+                else bodySb.Append(j + 1).Append(". ").Append(line);
+            }
+
+            string prompt = "<|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:msg|>"
+                + bodySb.ToString()
+                + "<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>" + targetIso + "<|plamo:msg|>";
+            int maxTokens = Math.Min(8192, Math.Max(512, bodySb.Length * 3));
+
+            string rawOut = RunLlamaCompletionCli(llamaExe, localModel, prompt, maxTokens);
+            string[] parsed = ParseNumberedTranslations(rawOut, chunk.Count);
+            for (int j = 0; j < chunk.Count; j++)
+            {
+                if (!string.IsNullOrEmpty(parsed[j]))
+                {
+                    translated[chunk[j]] = parsed[j];
+                    okTotal++;
+                }
+            }
+        }
+
+        // Single small fallback pass for any cues missed by batch numbering
+        var missed = new List<int>();
+        for (int i = 0; i < cues.Count; i++)
+        {
+            if (string.IsNullOrEmpty(translated[i])) missed.Add(i);
+        }
+        if (missed.Count > 0 && missed.Count <= 16 && !(chunks.Count == 1 && missed.Count == pending.Count))
+        {
+            var retrySb = new StringBuilder();
+            for (int j = 0; j < missed.Count; j++)
+            {
+                if (j > 0) retrySb.Append('\n');
+                string line = FlattenCueText(cues[missed[j]].Text);
+                if (missed.Count == 1) retrySb.Append(line);
+                else retrySb.Append(j + 1).Append(". ").Append(line);
+            }
+            string retryPrompt = "<|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:msg|>"
+                + retrySb.ToString()
+                + "<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>" + targetIso + "<|plamo:msg|>";
+            int retryMax = Math.Min(4096, Math.Max(256, retrySb.Length * 3));
+            string retryOut = RunLlamaCompletionCli(llamaExe, localModel, retryPrompt, retryMax);
+            string[] retryParsed = ParseNumberedTranslations(retryOut, missed.Count);
+            for (int j = 0; j < missed.Count; j++)
+            {
+                if (!string.IsNullOrEmpty(retryParsed[j]))
+                {
+                    translated[missed[j]] = retryParsed[j];
+                    okTotal++;
+                }
+            }
+        }
+
+        return okTotal;
+    }
+
+    static string TranslateCues(List<SrtCue> cues, Dictionary<string, string> cfg)
+    {
+        if (cues == null || cues.Count == 0) return "none";
+
+        string mode = GetCfg(cfg, "translate_mode", "off").Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(mode) || mode == "off" || mode == "none" || mode == "false")
+        {
+            return "off";
+        }
+
+        string targetIso = NormalizeTargetLangCode(GetCfg(cfg, "translate_target", "ko"));
+        if (IsAlreadyTargetLanguage(cues, targetIso))
+        {
+            return "skipped(already_" + targetIso + ")";
+        }
+
+        ServicePointManager.DefaultConnectionLimit = 16;
+        ServicePointManager.Expect100Continue = false;
+
+        var sw = Stopwatch.StartNew();
+        string[] translated = new string[cues.Count];
+
+        int batchSize = GetCfgInt(cfg, "translate_batch_size", 30, 1, 100);
+        int localBatchSize = GetCfgInt(cfg, "translate_local_batch_size", 80, 1, 200);
+        int concurrency = GetCfgInt(cfg, "translate_concurrency", 4, 1, 16);
+        string layout = GetCfg(cfg, "translate_layout", "translated").Trim().ToLowerInvariant();
+
+        string defaultLlama = PickExisting(
+            Path.Combine(ProgramDataDir, @"llama\llama-completion.exe"),
+            Path.Combine(LocalAppDataDir, @"llama\llama-completion.exe"),
+            Path.Combine(ExeDir, @"llama\llama-completion.exe"));
+        string llamaExe = GetCfg(cfg, "translate_llama_exe", defaultLlama);
+        string defaultLocalModel = PickExisting(
+            Path.Combine(ProgramDataDir, @"models\plamo-3-translate-2b-Q4_K_M.gguf"),
+            Path.Combine(LocalAppDataDir, @"models\plamo-3-translate-2b-Q4_K_M.gguf"));
+        string localModel = GetCfg(cfg, "translate_local_model", defaultLocalModel);
+
+        int lanCount = 0;
+        int localCount = 0;
+
+        if (mode == "lan" || mode == "hybrid")
+        {
+            OpenAiTranslateConfig oai = LoadOpenAiConfig(cfg);
+            bool lanReachable;
+            lanCount = TranslateViaLanBatch(cues, translated, oai, targetIso, batchSize, concurrency, out lanReachable);
+            if (!lanReachable)
+            {
+                Log("Translate: LAN endpoint unreachable (" + oai.ChatUrl + ")");
+            }
+        }
+
+        int remaining = 0;
+        for (int i = 0; i < cues.Count; i++)
+        {
+            if (string.IsNullOrEmpty(translated[i])) remaining++;
+        }
+
+        if (remaining > 0 && (mode == "local" || mode == "hybrid"))
+        {
+            localCount = TranslateViaLocalPlamoCli(cues, translated, llamaExe, localModel, targetIso, localBatchSize);
+        }
+
+        int applied = 0;
+        for (int i = 0; i < cues.Count; i++)
+        {
+            string tr = translated[i];
+            if (string.IsNullOrEmpty(tr)) continue;
+            applied++;
+            string orig = cues[i].Text;
+            if (layout == "dual_top")
+            {
+                cues[i].Text = orig + "\n" + tr;
+            }
+            else if (layout == "dual_bottom")
+            {
+                cues[i].Text = tr + "\n" + orig;
+            }
+            else
+            {
+                cues[i].Text = tr;
+            }
+        }
+
+        sw.Stop();
+        if (lanCount > 0 && localCount > 0)
+        {
+            return string.Format(CultureInfo.InvariantCulture, "hybrid(lan={0}+local={1}/{2}, {3}ms)", lanCount, localCount, cues.Count, sw.ElapsedMilliseconds);
+        }
+        if (lanCount > 0)
+        {
+            return string.Format(CultureInfo.InvariantCulture, "lan({0}/{1}, {2}ms)", applied, cues.Count, sw.ElapsedMilliseconds);
+        }
+        if (localCount > 0)
+        {
+            return string.Format(CultureInfo.InvariantCulture, "local-plamo3-cli({0}/{1}, {2}ms)", applied, cues.Count, sw.ElapsedMilliseconds);
+        }
+        return string.Format(CultureInfo.InvariantCulture, "failed(0/{0}, {1}ms)", cues.Count, sw.ElapsedMilliseconds);
     }
 
     static string PickExisting(params string[] paths)
@@ -1099,22 +1940,41 @@ static class PotPlayerCohereShim
 
         bool srtReady = false;
         int wordSrtCues = 0;
+        string translateStatus = "off";
         try
         {
+            List<SrtCue> cues = null;
             if (useWordSrt && File.Exists(tempJson) && new FileInfo(tempJson).Length > 0)
             {
                 try
                 {
-                    string builtSrt = BuildSrtFromCrispJson(tempJson, maxLineChars, pauseSplitMs, maxCueMs, out wordSrtCues);
-                    if (!string.IsNullOrEmpty(builtSrt))
-                    {
-                        File.WriteAllText(targetSrt, builtSrt, new UTF8Encoding(true));
-                        srtReady = true;
-                    }
+                    cues = BuildCuesFromCrispJson(tempJson, maxLineChars, pauseSplitMs, maxCueMs);
+                    if (cues != null) wordSrtCues = cues.Count;
                 }
                 catch (Exception ex)
                 {
-                    Log("WARN: BuildSrtFromCrispJson failed (" + ex.Message + "), falling back to CrispASR .srt");
+                    Log("WARN: BuildCuesFromCrispJson failed (" + ex.Message + "), falling back to CrispASR .srt");
+                    cues = null;
+                }
+            }
+
+            if ((cues == null || cues.Count == 0) && File.Exists(tempSrt) && new FileInfo(tempSrt).Length > 0)
+            {
+                cues = ParseSrtFile(tempSrt);
+            }
+            else if ((cues == null || cues.Count == 0) && File.Exists(outBase + ".srt") && new FileInfo(outBase + ".srt").Length > 0)
+            {
+                cues = ParseSrtFile(outBase + ".srt");
+            }
+
+            if (cues != null && cues.Count > 0)
+            {
+                translateStatus = TranslateCues(cues, cfg);
+                string finalSrt = FormatSrt(cues);
+                if (!string.IsNullOrEmpty(finalSrt))
+                {
+                    File.WriteAllText(targetSrt, finalSrt, new UTF8Encoding(true));
+                    srtReady = true;
                 }
             }
 
@@ -1135,7 +1995,7 @@ static class PotPlayerCohereShim
         }
 
         swTotal.Stop();
-        Log("=== Done: exitCode=" + exitCode + ", srtReady=" + srtReady + ", wordSrtCues=" + wordSrtCues + ", targetSrt=" + targetSrt + ", elapsedMs=" + swTotal.ElapsedMilliseconds);
+        Log("=== Done: exitCode=" + exitCode + ", srtReady=" + srtReady + ", wordSrtCues=" + wordSrtCues + ", translate=" + translateStatus + ", targetSrt=" + targetSrt + ", elapsedMs=" + swTotal.ElapsedMilliseconds);
         return srtReady ? 0 : (exitCode != 0 ? exitCode : 1);
     }
 }

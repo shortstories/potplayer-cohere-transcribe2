@@ -691,6 +691,18 @@ static class SetupHelper
         string extraArgs = "";
         string defLang = ReadIniValue(IniPath, "default_language") ?? "auto";
         string useFallback = ReadIniValue(IniPath, "use_fallback") ?? "false";
+        string trMode = ReadIniValue(IniPath, "translate_mode") ?? "off";
+        string trTarget = ReadIniValue(IniPath, "translate_target") ?? "ko";
+        string trLayout = ReadIniValue(IniPath, "translate_layout") ?? "translated";
+        string trApiUrl = ReadIniValue(IniPath, "translate_api_url") ?? "";
+        string trApiModel = ReadIniValue(IniPath, "translate_api_model") ?? "";
+        string trApiKey = ReadIniValue(IniPath, "translate_api_key") ?? "";
+        string trDisableThink = ReadIniValue(IniPath, "translate_disable_thinking") ?? "true";
+        string trLlamaExe = ReadIniValue(IniPath, "translate_llama_exe") ?? Path.Combine(ProgramDataDir, @"llama\llama-completion.exe");
+        string trLocalModel = ReadIniValue(IniPath, "translate_local_model") ?? Path.Combine(ProgramDataDir, @"models\plamo-3-translate-2b-Q4_K_M.gguf");
+        string trBatch = ReadIniValue(IniPath, "translate_batch_size") ?? "30";
+        string trLocalBatch = ReadIniValue(IniPath, "translate_local_batch_size") ?? "80";
+        string trConc = ReadIniValue(IniPath, "translate_concurrency") ?? "4";
 
         var iniLines = new[]
         {
@@ -709,7 +721,21 @@ static class SetupHelper
             "default_language=" + defLang,
             "fallback_exe=" + primaryBackup,
             "use_fallback=" + useFallback,
-            "log_file=" + Path.Combine(LogsDir, "shim.log")
+            "log_file=" + Path.Combine(LogsDir, "shim.log"),
+            "",
+            "# One-shot subtitle translation: off | hybrid (LAN -> PLaMo-3 CLI) | lan | local",
+            "translate_mode=" + trMode,
+            "translate_target=" + trTarget,
+            "translate_layout=" + trLayout,
+            "translate_api_url=" + trApiUrl,
+            "translate_api_model=" + trApiModel,
+            "translate_api_key=" + trApiKey,
+            "translate_disable_thinking=" + trDisableThink,
+            "translate_llama_exe=" + trLlamaExe,
+            "translate_local_model=" + trLocalModel,
+            "translate_batch_size=" + trBatch,
+            "translate_local_batch_size=" + trLocalBatch,
+            "translate_concurrency=" + trConc
         };
         File.WriteAllLines(IniPath, iniLines, new UTF8Encoding(false));
         GrantUsersModifyOnFile(IniPath);

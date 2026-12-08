@@ -17,6 +17,9 @@
   - **5분(308초) 음성 기준 실측 성능** (`cohere-transcribe-2-q8_0.gguf`, `clean`, `-osrt -sp -ml 70`):
     - **RTX 5090 (`CUDA batch=32`)**: 순수 추론 **2.44초 (`126.3×` 실시간)** / 모델 로딩 포함 **3.81초** → **2시간 영상 약 1분**
     - **i9-13900K (`CPU -t 16`)**: 순수 추론 **20.63초 (`14.9×` 실시간)** / 모델 로딩 포함 **22.53초** → **2시간 영상 약 8분**
+- **원큐(One-shot) 자막 생성 + 자동 배치 번역 (`cohere-shim.ini`)**:
+  - `translate_mode=hybrid` 설정 시 음성 인식 직후 **LAN OpenAI 호환 LLM 서버**로 30줄씩 병렬 배치 번역하고, LAN 서버가 꺼져 있으면 **단일 CLI(`llama-completion.exe`) + `PLaMo-3-Translate-2B`** 로 자동 폴백해 한 번에 번역 완료된 `.srt`를 출력합니다.
+  - 이미 대상 언어(`translate_target=ko` 등)인 영상은 번역을 자동 스킵하며, `translate_api_url`을 비워 두면 `openai-translate.ini` 설정을 자동 재사용합니다.
 - **원본 팟플레이어 엔진 안전 백업 & 복원**:
   - 설치 시 기존 `Module\Whisper\Whisper-Faster\whisper-faster.exe`를 `whisper-faster.exe.bak`으로 자동 백업
   - Windows **설정 → 앱(제어판)** 에서 제거하면 원본 `whisper-faster.exe`로 자동 복원
@@ -72,6 +75,12 @@
 | `extra_args` | `(비어 있음)` | CrispASR 추가 옵션 (`use_word_srt=true`일 때 `-sp`/`-ml` 자동 제거) |
 | `default_language` | `auto` | 언어 미지정 시 기본 언어 (`ko`, `en`, `ja`, `auto` 등) |
 | `use_fallback` | `false` | `true`로 변경 시 백업된 원본 `whisper-faster.exe.bak` 실행 |
+| `translate_mode` | `off` | 원큐 배치 번역 (`off`, `hybrid`, `lan`, `local`) |
+| `translate_target` | `ko` | 목표 언어 코드 (`ko`, `en`, `ja`, `zh` 등; 동일 언어는 자동 스킵) |
+| `translate_layout` | `translated` | `translated` (번역만), `dual_top` (원문 위), `dual_bottom` (번역 위) |
+| `translate_api_url` | `(자동 연동)` | 비워 두면 `%APPDATA%\PotPlayer64\openai-translate.ini` 재사용 |
+| `translate_llama_exe` | `C:\ProgramData\PotPlayerCohereTranscribe2\llama\llama-completion.exe` | 로컬 단일 CLI 번역 실행 파일 (`llama.cpp` Vulkan) |
+| `translate_local_model` | `C:\ProgramData\PotPlayerCohereTranscribe2\models\plamo-3-translate-2b-Q4_K_M.gguf` | 로컬 폴백 번역 모델 (`PLaMo-3-Translate-2B`) |
 | `log_file` | `C:\ProgramData\PotPlayerCohereTranscribe2\logs\shim.log` | 실행 로그 경로 |
 
 ---

@@ -11,7 +11,7 @@
 - **Cohere Transcribe 2 (2B Q8_0, `clean` 모드)**:
   - 한국어·영어·일본어·중국어 등 **14개 언어** 및 **자동 언어 감지(`auto`)** 지원
   - 추임새·불필요한 반복을 정리하는 **`clean` 모드** 기본 적용
-  - 문장 부호 기준 자막 분할(`-sp -ml 70`) 및 **UTF-8 BOM** `.srt` 출력(한국어 Windows 팟플레이어 인코딩 깨짐 방지)
+  - Cohere Transcribe 2의 네이티브 10ms 단어 타임스탬프(`-ojf`) 기반 자막 분할로 한·일·중·영 전 언어 **정밀 싱크** 및 **UTF-8 BOM** `.srt` 출력(한국어 Windows 팟플레이어 인코딩 깨짐·글자 수 비례 싱크 밀림 방지)
 - **GPU 자동 감지 및 장편 영상 배치 가속**:
   - 설치 시 `nvidia-smi`로 GPU 세대와 VRAM을 자동 판별해 최적 CrispASR v0.8.57 런타임(`cuda13` / `cuda` / `cpu`)을 자동 설치하고 `CRISPASR_COHERE_V2_BATCH`(8/16/32)를 설정합니다.
   - **5분(308초) 음성 기준 실측 성능** (`cohere-transcribe-2-q8_0.gguf`, `clean`, `-osrt -sp -ml 70`):
@@ -68,7 +68,8 @@
 | `transcript_mode` | `clean` | `clean`(추임새 제거) 또는 `verbatim`(발화 그대로) |
 | `threads` | CPU 논리 스레드 절반(최대 16) | 추론 스레드 수 |
 | `use_vad` | `false` | `true`로 변경 시 내장 Silero VAD v6.3.0 활성화 |
-| `extra_args` | `-sp -ml 70 --flush-after 1` | CrispASR 추가 자막 분할 옵션 |
+| `use_word_srt` | `true` | 네이티브 10ms 단어 타임스탬프(`-ojf`) 기반 정밀 SRT 싱크 생성 |
+| `extra_args` | `(비어 있음)` | CrispASR 추가 옵션 (`use_word_srt=true`일 때 `-sp`/`-ml` 자동 제거) |
 | `default_language` | `auto` | 언어 미지정 시 기본 언어 (`ko`, `en`, `ja`, `auto` 등) |
 | `use_fallback` | `false` | `true`로 변경 시 백업된 원본 `whisper-faster.exe.bak` 실행 |
 | `log_file` | `C:\ProgramData\PotPlayerCohereTranscribe2\logs\shim.log` | 실행 로그 경로 |

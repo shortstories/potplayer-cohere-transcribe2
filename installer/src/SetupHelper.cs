@@ -687,7 +687,8 @@ static class SetupHelper
         string transcriptMode = ReadIniValue(IniPath, "transcript_mode") ?? "clean";
         string iniThreads = ReadIniValue(IniPath, "threads") ?? threads.ToString();
         string useVad = ReadIniValue(IniPath, "use_vad") ?? "false";
-        string extraArgs = ReadIniValue(IniPath, "extra_args") ?? "-sp -ml 70 --flush-after 1";
+        string useWordSrt = ReadIniValue(IniPath, "use_word_srt") ?? "true";
+        string extraArgs = "";
         string defLang = ReadIniValue(IniPath, "default_language") ?? "auto";
         string useFallback = ReadIniValue(IniPath, "use_fallback") ?? "false";
 
@@ -703,6 +704,7 @@ static class SetupHelper
             "batch_size=" + gpu.BatchSize.ToString(),
             "threads=" + iniThreads,
             "use_vad=" + useVad,
+            "use_word_srt=" + useWordSrt,
             "extra_args=" + extraArgs,
             "default_language=" + defLang,
             "fallback_exe=" + primaryBackup,

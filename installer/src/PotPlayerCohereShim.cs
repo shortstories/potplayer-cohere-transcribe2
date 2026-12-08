@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -91,6 +92,19 @@ static class PotPlayerCohereShim
     {
         string val;
         return cfg.TryGetValue(key, out val) && !string.IsNullOrEmpty(val) ? val : def;
+    }
+
+    static int GetCfgInt(Dictionary<string, string> cfg, string key, int def, int minVal, int maxVal)
+    {
+        string val = GetCfg(cfg, key, "");
+        int parsed;
+        if (!string.IsNullOrEmpty(val) && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed))
+        {
+            if (parsed < minVal) return minVal;
+            if (parsed > maxVal) return maxVal;
+            return parsed;
+        }
+        return def;
     }
 
     static bool GetCfgBool(Dictionary<string, string> cfg, string key, bool def)
@@ -253,6 +267,569 @@ static class PotPlayerCohereShim
         return list;
     }
 
+    static List<string> FilterWordSrtExtraArgs(List<string> args)
+    {
+        var filtered = new List<string>();
+        for (int i = 0; i < args.Count; i++)
+        {
+            string a = args[i];
+            if (a.Equals("-sp", StringComparison.OrdinalIgnoreCase)
+                || a.Equals("--split-on-punct", StringComparison.OrdinalIgnoreCase)
+                || a.StartsWith("--split-on-punct=", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if (a.Equals("-ml", StringComparison.OrdinalIgnoreCase)
+                || a.Equals("--max-len", StringComparison.OrdinalIgnoreCase)
+                || a.Equals("--flush-after", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 < args.Count) i++;
+                continue;
+            }
+            if (a.StartsWith("-ml=", StringComparison.OrdinalIgnoreCase)
+                || a.StartsWith("--max-len=", StringComparison.OrdinalIgnoreCase)
+                || a.StartsWith("--flush-after=", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            filtered.Add(a);
+        }
+        return filtered;
+    }
+
+    sealed class CrispJsonParser
+    {
+        readonly string _s;
+        int _pos;
+
+        public CrispJsonParser(string s)
+        {
+            _s = s ?? "";
+            _pos = 0;
+        }
+
+        public object Parse()
+        {
+            SkipWs();
+            if (_pos >= _s.Length) return null;
+            return ParseValue();
+        }
+
+        void SkipWs()
+        {
+            while (_pos < _s.Length)
+            {
+                char c = _s[_pos];
+                if (c == ' ' || c == '\t' || c == '\r' || c == '\n') _pos++;
+                else break;
+            }
+        }
+
+        object ParseValue()
+        {
+            SkipWs();
+            if (_pos >= _s.Length) return null;
+            char c = _s[_pos];
+            if (c == '{') return ParseObject();
+            if (c == '[') return ParseArray();
+            if (c == '"') return ParseString();
+            if (c == 't' && MatchLiteral("true")) return true;
+            if (c == 'f' && MatchLiteral("false")) return false;
+            if (c == 'n' && MatchLiteral("null")) return null;
+            if (c == '-' || (c >= '0' && c <= '9')) return ParseNumber();
+            throw new FormatException("Unexpected JSON char '" + c + "' at " + _pos);
+        }
+
+        bool MatchLiteral(string lit)
+        {
+            if (_pos + lit.Length > _s.Length) return false;
+            if (string.CompareOrdinal(_s, _pos, lit, 0, lit.Length) != 0) return false;
+            _pos += lit.Length;
+            return true;
+        }
+
+        Dictionary<string, object> ParseObject()
+        {
+            var dict = new Dictionary<string, object>(StringComparer.Ordinal);
+            _pos++; // '{'
+            SkipWs();
+            if (_pos < _s.Length && _s[_pos] == '}') { _pos++; return dict; }
+            while (_pos < _s.Length)
+            {
+                SkipWs();
+                if (_pos >= _s.Length || _s[_pos] != '"') throw new FormatException("Expected JSON key at " + _pos);
+                string key = ParseString();
+                SkipWs();
+                if (_pos >= _s.Length || _s[_pos] != ':') throw new FormatException("Expected ':' at " + _pos);
+                _pos++;
+                object val = ParseValue();
+                dict[key] = val;
+                SkipWs();
+                if (_pos < _s.Length && _s[_pos] == ',') { _pos++; continue; }
+                if (_pos < _s.Length && _s[_pos] == '}') { _pos++; break; }
+                throw new FormatException("Expected ',' or '}' at " + _pos);
+            }
+            return dict;
+        }
+
+        List<object> ParseArray()
+        {
+            var list = new List<object>();
+            _pos++; // '['
+            SkipWs();
+            if (_pos < _s.Length && _s[_pos] == ']') { _pos++; return list; }
+            while (_pos < _s.Length)
+            {
+                object val = ParseValue();
+                list.Add(val);
+                SkipWs();
+                if (_pos < _s.Length && _s[_pos] == ',') { _pos++; continue; }
+                if (_pos < _s.Length && _s[_pos] == ']') { _pos++; break; }
+                throw new FormatException("Expected ',' or ']' at " + _pos);
+            }
+            return list;
+        }
+
+        string ParseString()
+        {
+            _pos++; // '"'
+            var sb = new StringBuilder();
+            while (_pos < _s.Length)
+            {
+                char c = _s[_pos++];
+                if (c == '"') return sb.ToString();
+                if (c == '\\')
+                {
+                    if (_pos >= _s.Length) break;
+                    char esc = _s[_pos++];
+                    switch (esc)
+                    {
+                        case '"': sb.Append('"'); break;
+                        case '\\': sb.Append('\\'); break;
+                        case '/': sb.Append('/'); break;
+                        case 'b': sb.Append('\b'); break;
+                        case 'f': sb.Append('\f'); break;
+                        case 'n': sb.Append('\n'); break;
+                        case 'r': sb.Append('\r'); break;
+                        case 't': sb.Append('\t'); break;
+                        case 'u':
+                            if (_pos + 4 <= _s.Length)
+                            {
+                                int code;
+                                if (int.TryParse(_s.Substring(_pos, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out code))
+                                {
+                                    sb.Append((char)code);
+                                    _pos += 4;
+                                }
+                            }
+                            break;
+                        default: sb.Append(esc); break;
+                    }
+                }
+                else
+                {
+                    sb.Append(c);
+                }
+            }
+            return sb.ToString();
+        }
+
+        double ParseNumber()
+        {
+            int start = _pos;
+            while (_pos < _s.Length)
+            {
+                char c = _s[_pos];
+                if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') _pos++;
+                else break;
+            }
+            double val;
+            if (double.TryParse(_s.Substring(start, _pos - start), NumberStyles.Float, CultureInfo.InvariantCulture, out val))
+            {
+                return val;
+            }
+            return 0.0;
+        }
+    }
+
+    sealed class TimedToken
+    {
+        public int From;
+        public int To;
+        public string Text;
+        public bool SpaceBefore;
+        public bool EndsSentence;
+        public bool EndsClause;
+    }
+
+    sealed class SrtCue
+    {
+        public int Start;
+        public int End;
+        public string Text;
+    }
+
+    static string GetJsonStr(Dictionary<string, object> obj, string key)
+    {
+        object v;
+        if (obj != null && obj.TryGetValue(key, out v) && v is string) return (string)v;
+        return "";
+    }
+
+    static Dictionary<string, object> GetJsonObj(Dictionary<string, object> obj, string key)
+    {
+        object v;
+        if (obj != null && obj.TryGetValue(key, out v)) return v as Dictionary<string, object>;
+        return null;
+    }
+
+    static List<object> GetJsonArr(Dictionary<string, object> obj, string key)
+    {
+        object v;
+        if (obj != null && obj.TryGetValue(key, out v)) return v as List<object>;
+        return null;
+    }
+
+    static int GetJsonInt(Dictionary<string, object> obj, string key, int def)
+    {
+        object v;
+        if (obj != null && obj.TryGetValue(key, out v) && v is double) return (int)Math.Round((double)v);
+        return def;
+    }
+
+    static bool IsCjkChar(char c)
+    {
+        return (c >= '\u3040' && c <= '\u30FF')
+            || (c >= '\u3400' && c <= '\u4DBF')
+            || (c >= '\u4E00' && c <= '\u9FFF')
+            || (c >= '\uAC00' && c <= '\uD7AF')
+            || (c >= '\u3000' && c <= '\u303F')
+            || (c >= '\uFF00' && c <= '\uFFEF');
+    }
+
+    static bool IsClosingOrPunctAttachChar(char c)
+    {
+        return c == '\u3002' || c == '\u3001' || c == '\uFF1F' || c == '\uFF01'
+            || c == '.' || c == ',' || c == '?' || c == '!'
+            || c == ';' || c == ':' || c == '\u2026'
+            || c == '\u300D' || c == '\u300F' || c == '\u201D' || c == '\u2019'
+            || c == ')' || c == ']' || c == '\uFF09'
+            || c == '\uFF0C' || c == '\uFF1B' || c == '\uFF1A';
+    }
+
+    static bool IsTrailingWrapperChar(char c)
+    {
+        return c == '\u300D' || c == '\u300F' || c == '\u201D' || c == '\u2019'
+            || c == ')' || c == ']' || c == '\uFF09' || c == '"' || c == '\'';
+    }
+
+    static readonly HashSet<string> CommonAbbreviations = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "Mr", "Mrs", "Ms", "Dr", "Prof", "St", "Jr", "Sr", "vs", "etc", "e.g", "i.e"
+    };
+
+    static void UpdatePunctFlags(TimedToken tok)
+    {
+        tok.EndsSentence = false;
+        tok.EndsClause = false;
+        if (string.IsNullOrEmpty(tok.Text)) return;
+
+        int idx = tok.Text.Length - 1;
+        while (idx >= 0 && (char.IsWhiteSpace(tok.Text[idx]) || IsTrailingWrapperChar(tok.Text[idx])))
+        {
+            idx--;
+        }
+        if (idx < 0) return;
+
+        char last = tok.Text[idx];
+        if (last == '\u3002' || last == '\uFF01' || last == '\uFF1F' || last == '!' || last == '?' || last == '\u2026')
+        {
+            tok.EndsSentence = true;
+        }
+        else if (last == '.')
+        {
+            string core = tok.Text.Substring(0, idx).Trim();
+            int ws = core.LastIndexOfAny(new[] { ' ', '\t' });
+            if (ws >= 0) core = core.Substring(ws + 1);
+            if (!CommonAbbreviations.Contains(core) && !(core.Length == 1 && char.IsUpper(core[0])))
+            {
+                tok.EndsSentence = true;
+            }
+        }
+        else if (last == ',' || last == ';' || last == ':' || last == '\u3001' || last == '\uFF0C' || last == '\uFF1B' || last == '\uFF1A')
+        {
+            tok.EndsClause = true;
+        }
+    }
+
+    static int FindWordInText(string segText, int startIndex, string wordText)
+    {
+        if (string.IsNullOrEmpty(wordText) || startIndex >= segText.Length) return -1;
+        int searchLen = Math.Min(segText.Length - startIndex, Math.Max(24, wordText.Length + 16));
+        int pos = segText.IndexOf(wordText, startIndex, searchLen, StringComparison.Ordinal);
+        if (pos >= 0) return pos;
+        return segText.IndexOf(wordText, startIndex, searchLen, StringComparison.OrdinalIgnoreCase);
+    }
+
+    static int GetEffectiveMaxChars(string segText, int maxLineChars)
+    {
+        if (string.IsNullOrEmpty(segText)) return maxLineChars;
+        int cjkCount = 0;
+        int spaceCount = 0;
+        for (int i = 0; i < segText.Length; i++)
+        {
+            char c = segText[i];
+            if (c == ' ') spaceCount++;
+            else if (IsCjkChar(c)) cjkCount++;
+        }
+        double cjkRatio = (double)cjkCount / segText.Length;
+        double spaceRatio = (double)spaceCount / segText.Length;
+        if (cjkRatio > 0.3 && spaceRatio < 0.05)
+        {
+            return Math.Min(maxLineChars, 38);
+        }
+        return maxLineChars;
+    }
+
+    static string FormatSrtTimestamp(int ms)
+    {
+        if (ms < 0) ms = 0;
+        int hours = ms / 3600000;
+        int rem = ms % 3600000;
+        int mins = rem / 60000;
+        rem %= 60000;
+        int secs = rem / 1000;
+        int millis = rem % 1000;
+        return string.Format(CultureInfo.InvariantCulture, "{0:D2}:{1:D2}:{2:D2},{3:D3}", hours, mins, secs, millis);
+    }
+
+    static string BuildSrtFromCrispJson(string jsonPath, int maxLineChars, int pauseSplitMs, int maxCueMs, out int cueCount)
+    {
+        cueCount = 0;
+        string jsonText = File.ReadAllText(jsonPath, Encoding.UTF8);
+        var root = new CrispJsonParser(jsonText).Parse() as Dictionary<string, object>;
+        var transcription = GetJsonArr(root, "transcription");
+        if (transcription == null || transcription.Count == 0) return "";
+
+        var cues = new List<SrtCue>();
+
+        foreach (object itemObj in transcription)
+        {
+            var seg = itemObj as Dictionary<string, object>;
+            if (seg == null) continue;
+
+            string segText = GetJsonStr(seg, "text").Trim();
+            var segOffsets = GetJsonObj(seg, "offsets");
+            int segFrom = Math.Max(0, GetJsonInt(segOffsets, "from", 0));
+            int segTo = Math.Max(segFrom, GetJsonInt(segOffsets, "to", segFrom));
+            var words = GetJsonArr(seg, "words");
+
+            if (words == null || words.Count == 0)
+            {
+                if (!string.IsNullOrWhiteSpace(segText))
+                {
+                    cues.Add(new SrtCue { Start = segFrom, End = segTo, Text = segText });
+                }
+                continue;
+            }
+
+            var tokens = new List<TimedToken>(words.Count);
+            int ti = 0;
+
+            foreach (object wObj in words)
+            {
+                var w = wObj as Dictionary<string, object>;
+                if (w == null) continue;
+
+                string rawWord = GetJsonStr(w, "text");
+                string wordTrim = rawWord.Trim();
+                if (wordTrim.Length == 0) continue;
+
+                var wOffsets = GetJsonObj(w, "offsets");
+                int wFrom = Math.Max(0, GetJsonInt(wOffsets, "from", segFrom));
+                int wTo = Math.Max(wFrom, GetJsonInt(wOffsets, "to", wFrom));
+
+                bool spaceBefore = false;
+                string tokText = wordTrim;
+
+                int pos = FindWordInText(segText, ti, wordTrim);
+                if (pos >= 0)
+                {
+                    string gap = segText.Substring(ti, pos - ti);
+                    int attachLen = 0;
+                    while (attachLen < gap.Length && IsClosingOrPunctAttachChar(gap[attachLen]))
+                    {
+                        attachLen++;
+                    }
+                    if (attachLen > 0 && tokens.Count > 0)
+                    {
+                        TimedToken prevTok = tokens[tokens.Count - 1];
+                        prevTok.Text += gap.Substring(0, attachLen);
+                        UpdatePunctFlags(prevTok);
+                    }
+
+                    string remGap = gap.Substring(attachLen);
+                    if (remGap.Length > 0 && char.IsWhiteSpace(remGap[0]))
+                    {
+                        spaceBefore = (tokens.Count > 0);
+                    }
+                    string matchedSlice = segText.Substring(pos, wordTrim.Length);
+                    tokText = remGap.TrimStart() + matchedSlice;
+                    ti = pos + wordTrim.Length;
+                }
+                else
+                {
+                    if (tokens.Count > 0)
+                    {
+                        string prevText = tokens[tokens.Count - 1].Text;
+                        char prevChar = prevText.Length > 0 ? prevText[prevText.Length - 1] : '\0';
+                        char curChar = wordTrim[0];
+                        if ((rawWord.Length > 0 && char.IsWhiteSpace(rawWord[0]))
+                            || (!IsCjkChar(prevChar) && !IsCjkChar(curChar)))
+                        {
+                            spaceBefore = true;
+                        }
+                    }
+                }
+
+                var tok = new TimedToken
+                {
+                    From = wFrom,
+                    To = wTo,
+                    Text = tokText,
+                    SpaceBefore = spaceBefore
+                };
+                UpdatePunctFlags(tok);
+                tokens.Add(tok);
+            }
+
+            if (ti < segText.Length && tokens.Count > 0)
+            {
+                string leftover = segText.Substring(ti).TrimEnd();
+                if (leftover.Length > 0)
+                {
+                    TimedToken lastTok = tokens[tokens.Count - 1];
+                    lastTok.Text += leftover;
+                    UpdatePunctFlags(lastTok);
+                }
+            }
+
+            if (tokens.Count == 0)
+            {
+                if (!string.IsNullOrWhiteSpace(segText))
+                {
+                    cues.Add(new SrtCue { Start = segFrom, End = segTo, Text = segText });
+                }
+                continue;
+            }
+
+            int effectiveMaxChars = GetEffectiveMaxChars(segText, maxLineChars);
+            var cueBuf = new StringBuilder();
+            int cueStart = 0;
+            int cueEnd = 0;
+            TimedToken prevInCue = null;
+
+            for (int i = 0; i < tokens.Count; i++)
+            {
+                TimedToken tok = tokens[i];
+                if (prevInCue != null)
+                {
+                    int gapMs = tok.From - prevInCue.To;
+                    int addLen = (tok.SpaceBefore ? 1 : 0) + tok.Text.Length;
+                    bool isDecimal = prevInCue.Text.EndsWith(".", StringComparison.Ordinal)
+                        && tok.Text.Length > 0 && char.IsDigit(tok.Text[0]);
+
+                    bool flush = false;
+                    if (gapMs >= pauseSplitMs) flush = true;
+                    else if (prevInCue.EndsSentence && !isDecimal) flush = true;
+                    else if (prevInCue.EndsClause && cueBuf.Length >= effectiveMaxChars / 2) flush = true;
+                    else if (cueBuf.Length + addLen > effectiveMaxChars) flush = true;
+                    else if ((tok.To - cueStart) > maxCueMs) flush = true;
+                    else if ((prevInCue.To - cueStart) >= 3500 && gapMs >= 250) flush = true;
+
+                    if (flush)
+                    {
+                        string finished = cueBuf.ToString().Trim();
+                        if (finished.Length > 0)
+                        {
+                            cues.Add(new SrtCue { Start = cueStart, End = Math.Max(cueStart, cueEnd), Text = finished });
+                        }
+                        cueBuf.Clear();
+                        prevInCue = null;
+                    }
+                }
+
+                if (prevInCue == null)
+                {
+                    cueStart = tok.From;
+                    cueEnd = tok.To;
+                }
+                else
+                {
+                    if (tok.SpaceBefore) cueBuf.Append(' ');
+                    if (tok.To > cueEnd) cueEnd = tok.To;
+                }
+                cueBuf.Append(tok.Text);
+                prevInCue = tok;
+            }
+
+            if (prevInCue != null && cueBuf.Length > 0)
+            {
+                string finished = cueBuf.ToString().Trim();
+                if (finished.Length > 0)
+                {
+                    cues.Add(new SrtCue { Start = cueStart, End = Math.Max(cueStart, cueEnd), Text = finished });
+                }
+            }
+        }
+
+        if (cues.Count == 0) return "";
+
+        cues.Sort((a, b) => a.Start.CompareTo(b.Start));
+        for (int i = 0; i < cues.Count; i++)
+        {
+            if (i > 0 && cues[i].Start < cues[i - 1].Start)
+            {
+                cues[i].Start = cues[i - 1].Start;
+            }
+            int minEnd = cues[i].Start + 100;
+            int padEnd = Math.Max(cues[i].End + 150, cues[i].Start + 600);
+            if (padEnd < minEnd) padEnd = minEnd;
+
+            if (i + 1 < cues.Count)
+            {
+                int maxAllowed = cues[i + 1].Start - 20;
+                if (maxAllowed >= cues[i].Start + 50)
+                {
+                    if (padEnd > maxAllowed) padEnd = maxAllowed;
+                }
+                else
+                {
+                    padEnd = Math.Max(cues[i].End, cues[i].Start + 50);
+                    if (padEnd > cues[i + 1].Start) padEnd = cues[i + 1].Start;
+                }
+            }
+            cues[i].End = Math.Max(cues[i].Start + 50, Math.Max(cues[i].End, padEnd));
+            if (i + 1 < cues.Count && cues[i].End > cues[i + 1].Start)
+            {
+                cues[i].End = Math.Max(cues[i].Start, cues[i + 1].Start - 20);
+            }
+        }
+
+        var srt = new StringBuilder();
+        for (int i = 0; i < cues.Count; i++)
+        {
+            srt.Append(i + 1).Append("\r\n");
+            srt.Append(FormatSrtTimestamp(cues[i].Start))
+               .Append(" --> ")
+               .Append(FormatSrtTimestamp(cues[i].End))
+               .Append("\r\n");
+            srt.Append(cues[i].Text).Append("\r\n\r\n");
+        }
+        cueCount = cues.Count;
+        return srt.ToString();
+    }
+
     static string PickExisting(params string[] paths)
     {
         foreach (string p in paths)
@@ -402,7 +979,11 @@ static class PotPlayerCohereShim
         string defaultThreads = Math.Min(16, Math.Max(4, Environment.ProcessorCount / 2)).ToString();
         string threads = GetCfg(cfg, "threads", defaultThreads);
         bool useVad = GetCfgBool(cfg, "use_vad", false);
-        string extraArgs = GetCfg(cfg, "extra_args", "-sp -ml 70 --flush-after 1");
+        bool useWordSrt = GetCfgBool(cfg, "use_word_srt", true);
+        int maxLineChars = GetCfgInt(cfg, "max_line_chars", 70, 16, 200);
+        int pauseSplitMs = GetCfgInt(cfg, "pause_split_ms", 550, 150, 5000);
+        int maxCueMs = GetCfgInt(cfg, "max_cue_ms", 6500, 1500, 30000);
+        string extraArgs = GetCfg(cfg, "extra_args", "");
 
         if (!File.Exists(crispExe) || !File.Exists(modelPath))
         {
@@ -428,6 +1009,7 @@ static class PotPlayerCohereShim
 
         string tempOutBase = Path.Combine(Path.GetTempPath(), "cohere-out-" + Guid.NewGuid().ToString("N"));
         string tempSrt = tempOutBase + ".srt";
+        string tempJson = tempOutBase + ".json";
 
         var crispArgs = new List<string>();
         crispArgs.Add("-m"); crispArgs.Add(modelPath);
@@ -455,10 +1037,13 @@ static class PotPlayerCohereShim
                 crispArgs.Add("-vm"); crispArgs.Add(vadModelPath);
             }
         }
-        foreach (string ea in SplitCommandLineArgs(extraArgs))
+        List<string> parsedExtra = SplitCommandLineArgs(extraArgs);
+        if (useWordSrt) parsedExtra = FilterWordSrtExtraArgs(parsedExtra);
+        foreach (string ea in parsedExtra)
         {
             crispArgs.Add(ea);
         }
+        if (useWordSrt) crispArgs.Add("-ojf");
         crispArgs.Add("-osrt");
         crispArgs.Add("-of"); crispArgs.Add(tempOutBase);
 
@@ -513,19 +1098,44 @@ static class PotPlayerCohereShim
         }
 
         bool srtReady = false;
-        if (File.Exists(tempSrt) && new FileInfo(tempSrt).Length > 0)
+        int wordSrtCues = 0;
+        try
         {
-            WriteUtf8WithBom(tempSrt, targetSrt);
-            srtReady = true;
-            try { File.Delete(tempSrt); } catch { }
+            if (useWordSrt && File.Exists(tempJson) && new FileInfo(tempJson).Length > 0)
+            {
+                try
+                {
+                    string builtSrt = BuildSrtFromCrispJson(tempJson, maxLineChars, pauseSplitMs, maxCueMs, out wordSrtCues);
+                    if (!string.IsNullOrEmpty(builtSrt))
+                    {
+                        File.WriteAllText(targetSrt, builtSrt, new UTF8Encoding(true));
+                        srtReady = true;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log("WARN: BuildSrtFromCrispJson failed (" + ex.Message + "), falling back to CrispASR .srt");
+                }
+            }
+
+            if (!srtReady && File.Exists(tempSrt) && new FileInfo(tempSrt).Length > 0)
+            {
+                WriteUtf8WithBom(tempSrt, targetSrt);
+                srtReady = true;
+            }
+            else if (!srtReady && File.Exists(outBase + ".srt") && new FileInfo(outBase + ".srt").Length > 0)
+            {
+                srtReady = true;
+            }
         }
-        else if (File.Exists(outBase + ".srt") && new FileInfo(outBase + ".srt").Length > 0)
+        finally
         {
-            srtReady = true;
+            try { if (File.Exists(tempJson)) File.Delete(tempJson); } catch { }
+            try { if (File.Exists(tempSrt)) File.Delete(tempSrt); } catch { }
         }
 
         swTotal.Stop();
-        Log("=== Done: exitCode=" + exitCode + ", srtReady=" + srtReady + ", targetSrt=" + targetSrt + ", elapsedMs=" + swTotal.ElapsedMilliseconds);
+        Log("=== Done: exitCode=" + exitCode + ", srtReady=" + srtReady + ", wordSrtCues=" + wordSrtCues + ", targetSrt=" + targetSrt + ", elapsedMs=" + swTotal.ElapsedMilliseconds);
         return srtReady ? 0 : (exitCode != 0 ? exitCode : 1);
     }
 }

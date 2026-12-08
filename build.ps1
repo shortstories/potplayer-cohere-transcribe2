@@ -47,7 +47,7 @@ try {
     & (Join-Path $WixDir "candle.exe") -nologo -arch x64 -ext WixUIExtension -ext WixUtilExtension -out (Join-Path $ObjDir "Product.wixobj") (Join-Path $Root "installer\Product.wxs")
     if ($LASTEXITCODE -ne 0) { throw "candle.exe failed" }
 
-    $msiOut = Join-Path $DistDir "PotPlayer-CohereTranscribe2-Setup-1.2.3-x64.msi"
+    $msiOut = Join-Path $DistDir "PotPlayer-CohereTranscribe2-Setup-1.0.0-x64.msi"
     $lightArgs = @("-nologo", "-ext", "WixUIExtension", "-ext", "WixUtilExtension", "-cultures:en-us")
     if ($SkipValidation) { $lightArgs += "-sval" }
     $lightArgs += @("-out", $msiOut, (Join-Path $ObjDir "Product.wixobj"))

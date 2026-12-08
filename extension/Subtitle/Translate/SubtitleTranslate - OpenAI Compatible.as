@@ -73,7 +73,7 @@ array<string> LangTable =
 	"Welsh"
 };
 
-string UserAgent = "PotPlayer-OpenAI-Compatible-Translate/1.2";
+string UserAgent = "PotPlayer-OpenAI-Compatible-Translate/1.0";
 string g_server_input = "";
 string g_chat_url = "";
 string g_models_url = "";
@@ -195,7 +195,7 @@ string GetTitle()
 
 string GetVersion()
 {
-	return "1.2";
+	return "1.0";
 }
 
 string GetDesc()

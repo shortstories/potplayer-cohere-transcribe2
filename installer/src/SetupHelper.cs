@@ -608,7 +608,7 @@ static class SetupHelper
         Directory.CreateDirectory(LogsDir);
         GrantUsersModifyOnDirectory(LogsDir);
 
-        Log("=== SetupHelper v1.2.3 install start: installDir=" + installDir + ", potOverride=" + potOverride + ", buildOverride=" + buildOverride);
+        Log("=== SetupHelper v1.0.0 install start: installDir=" + installDir + ", potOverride=" + potOverride + ", buildOverride=" + buildOverride);
 
         string potDir = FindPotPlayerDir(potOverride);
         if (string.IsNullOrEmpty(potDir))
@@ -722,7 +722,7 @@ static class SetupHelper
             "deployed_translate_as=" + deployedTranslateAs
         };
         File.WriteAllLines(StatePath, stateLines, new UTF8Encoding(false));
-        Log("=== SetupHelper v1.2.3 install complete ===");
+        Log("=== SetupHelper v1.0.0 install complete ===");
         return 0;
     }
 

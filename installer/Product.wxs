@@ -3,7 +3,7 @@
   <Product Id="*"
            Name="PotPlayer Cohere Transcribe 2"
            Language="1033"
-           Version="1.2.3.0"
+           Version="1.0.0.0"
            Manufacturer="Cohere Transcribe 2 PotPlayer Integration"
            UpgradeCode="8C4B6D2E-5F1A-4A39-9E7C-2B1D4E6F8A01">
 

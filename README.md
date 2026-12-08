@@ -12,7 +12,7 @@
   - 한국어·영어·일본어·중국어 등 **14개 언어** 및 **자동 언어 감지(`auto`)** 지원
   - 추임새·불필요한 반복을 정리하는 **`clean` 모드** 기본 적용
   - 문장 부호 기준 자막 분할(`-sp -ml 70`) 및 **UTF-8 BOM** `.srt` 출력(한국어 Windows 팟플레이어 인코딩 깨짐 방지)
-- **GPU 자동 감지 및 장편 영상 배치 가속 (v1.1.0)**:
+- **GPU 자동 감지 및 장편 영상 배치 가속**:
   - 설치 시 `nvidia-smi`로 GPU 세대와 VRAM을 자동 판별해 최적 CrispASR v0.8.57 런타임(`cuda13` / `cuda` / `cpu`)을 자동 설치하고 `CRISPASR_COHERE_V2_BATCH`(8/16/32)를 설정합니다.
   - **5분(308초) 음성 기준 실측 성능** (`cohere-transcribe-2-q8_0.gguf`, `clean`, `-osrt -sp -ml 70`):
     - **RTX 5090 (`CUDA batch=32`)**: 순수 추론 **2.44초 (`126.3×` 실시간)** / 모델 로딩 포함 **3.81초** → **2시간 영상 약 1분**
@@ -28,11 +28,11 @@
 ## 설치 및 사용 방법 (Install & Usage)
 
 ### 1. MSI 설치
-1. [GitHub Releases](https://github.com/shortstories/potplayer-cohere-transcribe2/releases)에서 `PotPlayer-CohereTranscribe2-Setup-1.2.3-x64.msi` 다운로드
+1. [GitHub Releases](https://github.com/shortstories/potplayer-cohere-transcribe2/releases)에서 `PotPlayer-CohereTranscribe2-Setup-1.0.0-x64.msi` 다운로드
 2. 더블클릭 후 UAC 관리자 권한 승인 (팟플레이어 경로·GPU 자동 탐지 및 런타임/모델/실시간 번역 플러그인 설치 진행)
 3. 비표준 경로 또는 특정 백엔드(`cuda13`, `cuda`, `cpu`)를 강제하려면 명령 프롬프트에서 실행:
    ```cmd
-   msiexec /i PotPlayer-CohereTranscribe2-Setup-1.2.3-x64.msi POTPLAYERDIR="D:\PotPlayer" CRISPASRBUILD="cuda13"
+   msiexec /i PotPlayer-CohereTranscribe2-Setup-1.0.0-x64.msi POTPLAYERDIR="D:\PotPlayer" CRISPASRBUILD="cuda13"
    ```
 
 ### 2. 팟플레이어에서 실행
@@ -43,7 +43,7 @@
    - 참고: *"소리로 자막 생성(실시간)"* 은 내장 `whisper64.dll`을 직접 호출하므로 오프라인 *"소리로 자막 생성..."* 에서만 적용됩니다.
 
 ### 3. 실시간 자막 번역 (LAN OpenAI 호환 LLM 서버)
-MSI(v1.2.0+)는 `Extension\Subtitle\Translate\SubtitleTranslate - OpenAI Compatible.as` 실시간 번역 플러그인을 함께 설치합니다.
+설치 패키지는 `Extension\Subtitle\Translate\SubtitleTranslate - OpenAI Compatible.as` 실시간 번역 플러그인을 함께 설치합니다.
 
 1. 팟플레이어 → **우클릭 → 자막 → 실시간 자막 번역 → 번역 엔진 → `OpenAI 호환 번역 (LAN/LLM)`** 선택
 2. **계정 설정**에서 서버 정보 입력:

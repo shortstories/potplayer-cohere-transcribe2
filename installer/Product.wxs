@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="PotPlayer Cohere Transcribe 2"
+           Language="1033"
+           Version="1.0.0.0"
+           Manufacturer="Cohere Transcribe 2 PotPlayer Integration"
+           UpgradeCode="8C4B6D2E-5F1A-4A39-9E7C-2B1D4E6F8A01">
+
+    <Package InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perMachine"
+             Platform="x64"
+             Description="PotPlayer Cohere Transcribe 2 (2B Q8_0, clean mode) Whisper-Faster Shim Installer" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Property Id="POTPLAYERDIR" Secure="yes" />
+    <Property Id="ARPCOMMENTS" Value="Integrates Cohere Transcribe 2 (2B Q8_0, clean mode) into PotPlayer via CrispASR." />
+
+    <UIRef Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="installer\License.rtf" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="PotPlayer Cohere Transcribe 2">
+          <Directory Id="ShimDir" Name="shim" />
+          <Directory Id="ModelsDir" Name="models" />
+          <Directory Id="CrispDir" Name="crispasr" />
+        </Directory>
+      </Directory>
+    </Directory>
+
+    <ComponentGroup Id="ProductComponents">
+      <Component Id="CmpSetupHelper" Directory="INSTALLFOLDER" Win64="yes" Guid="1A2B3C4D-1111-4444-8888-100000000001">
+        <File Id="SetupHelperExe" Source="installer\payload\SetupHelper.exe" KeyPath="yes" />
+      </Component>
+
+      <Component Id="CmpShimExe" Directory="ShimDir" Win64="yes" Guid="1A2B3C4D-1111-4444-8888-100000000002">
+        <File Id="ShimExe" Source="installer\payload\shim\whisper-faster.exe" KeyPath="yes" />
+      </Component>
+
+      <Component Id="CmpSileroVad" Directory="ModelsDir" Win64="yes" Guid="1A2B3C4D-1111-4444-8888-100000000003">
+        <File Id="SileroVadBin" Source="installer\payload\models\ggml-silero-v6.3.0.bin" KeyPath="yes" />
+      </Component>
+
+      <Component Id="CmpCrispExe" Directory="CrispDir" Win64="yes" Guid="1A2B3C4D-1111-4444-8888-100000000004">
+        <File Id="CrispExe" Source="installer\payload\crispasr\crispasr.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="CmpCrispQuantizeExe" Directory="CrispDir" Win64="yes" Guid="1A2B3C4D-1111-4444-8888-100000000005">
+        <File Id="CrispQuantizeExe" Source="installer\payload\crispasr\crispasr-quantize.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="CmpOpenBlasDll" Directory="CrispDir" Win64="yes" Guid="1A2B3C4D-1111-4444-8888-100000000006">
+        <File Id="OpenBlasDll" Source="installer\payload\crispasr\openblas.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="CmpCrispLicense" Directory="CrispDir" Win64="yes" Guid="1A2B3C4D-1111-4444-8888-100000000007">
+        <File Id="CrispLicense" Source="installer\payload\crispasr\LICENSE" KeyPath="yes" />
+      </Component>
+      <Component Id="CmpCrispNotices" Directory="CrispDir" Win64="yes" Guid="1A2B3C4D-1111-4444-8888-100000000008">
+        <File Id="CrispNotices" Source="installer\payload\crispasr\THIRD_PARTY_NOTICES.txt" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="ProductFeature" Title="PotPlayer Cohere Transcribe 2" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+    </Feature>
+
+    <SetProperty Id="CA_Install"
+                 Value="&quot;[INSTALLFOLDER]SetupHelper.exe&quot; install &quot;[INSTALLFOLDER].&quot; &quot;[POTPLAYERDIR]&quot;"
+                 Before="CA_Install"
+                 Sequence="execute" />
+    <CustomAction Id="CA_Install"
+                  BinaryKey="WixCA"
+                  DllEntry="WixQuietExec64"
+                  Execute="deferred"
+                  Return="check"
+                  Impersonate="no" />
+
+    <SetProperty Id="CA_Uninstall"
+                 Value="&quot;[INSTALLFOLDER]SetupHelper.exe&quot; uninstall &quot;[INSTALLFOLDER].&quot;"
+                 Before="CA_Uninstall"
+                 Sequence="execute" />
+    <CustomAction Id="CA_Uninstall"
+                  BinaryKey="WixCA"
+                  DllEntry="WixQuietExec64"
+                  Execute="deferred"
+                  Return="check"
+                  Impersonate="no" />
+
+    <InstallExecuteSequence>
+      <Custom Action="CA_Uninstall" Before="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="CA_Install" Before="InstallFinalize">NOT REMOVE="ALL"</Custom>
+    </InstallExecuteSequence>
+  </Product>
+</Wix>

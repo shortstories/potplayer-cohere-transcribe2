@@ -1,0 +1,27 @@
+# Downloaded runtimes, models, and WiX tools
+crispasr/
+models/
+tools/
+logs/
+dist/
+shim/
+cohere-shim.ini
+
+# Installer build staging & generated binaries
+installer/payload/
+installer/obj/
+
+# Build & runtime artifacts
+*.msi
+*.exe
+*.dll
+*.gguf
+*.bin
+*.zip
+*.wixobj
+*.wixpdb
+*.log
+*.tmp
+*.wav
+*.srt
+*.part

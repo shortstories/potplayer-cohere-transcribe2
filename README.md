@@ -1,0 +1,76 @@
+# PotPlayer Cohere Transcribe 2
+
+**Cohere Transcribe 2 (2B Q8_0, `clean` mode)** speech-to-text integration and Windows Installer (`.msi`) for **PotPlayer**, powered by **[CrispASR](https://github.com/CrispStrobe/CrispASR)**.
+
+팟플레이어의 **"소리로 자막 생성"** (`Whisper-Faster` 슬롯)에 **Cohere Transcribe 2 (2B Q8_0, `clean` 모드)** 를 연동하는 경량 C# Shim 및 `.msi` 설치 패키지입니다.
+
+---
+
+## 특징 (Features)
+
+- **Cohere Transcribe 2 (2B Q8_0, `clean` 모드)**:
+  - 한국어·영어·일본어·중국어 등 **14개 언어** 및 **자동 언어 감지(`auto`)** 지원
+  - 추임새·불필요한 반복을 정리하는 **`clean` 모드** 기본 적용
+  - 문장 부호 기준 자막 분할(`-sp -ml 70`) 및 **UTF-8 BOM** `.srt` 출력(한국어 Windows 팟플레이어 인코딩 깨짐 방지)
+- **원본 팟플레이어 엔진 안전 백업 & 복원**:
+  - 설치 시 기존 `Module\Whisper\Whisper-Faster\whisper-faster.exe`를 `whisper-faster.exe.bak`으로 자동 백업
+  - Windows **설정 → 앱(제어판)** 에서 제거하면 원본 `whisper-faster.exe`로 자동 복원
+- **경량 단일 `.msi` (~8 MB)**:
+  - CrispASR v0.8.57 CPU+OpenBLAS 런타임, Silero VAD v6.3.0, C# Shim 내장
+  - 설치 중 `C:\ProgramData\PotPlayerCohereTranscribe2\models\cohere-transcribe-2-q8_0.gguf` (~2.15 GiB)를 자동 다운로드(이미 존재할 경우 재사용)
+
+---
+
+## 설치 및 사용 방법 (Install & Usage)
+
+### 1. MSI 설치
+1. [GitHub Releases](https://github.com/shortstories/potplayer-cohere-transcribe2/releases)에서 `PotPlayer-CohereTranscribe2-Setup-1.0.0-x64.msi` 다운로드
+2. 더블클릭 후 UAC 관리자 권한 승인 (팟플레이어 경로 자동 탐지 및 모델 다운로드 진행)
+3. 포터블 또는 비표준 경로에 설치된 팟플레이어를 지정하려면 명령 프롬프트에서 실행:
+   ```cmd
+   msiexec /i PotPlayer-CohereTranscribe2-Setup-1.0.0-x64.msi POTPLAYERDIR="D:\PotPlayer"
+   ```
+
+### 2. 팟플레이어에서 실행
+1. 팟플레이어 재시작 → 영상 재생 중 **우클릭 → 자막 → 소리로 자막 생성 → 소리로 자막 생성...**
+2. **변환 엔진(Whisper AI 엔진)** 에서 **`Whisper-Faster`** 선택
+3. **언어**에서 원어 또는 **`자동`** 선택 후 시작
+   - 모델 드롭다운(`tiny`, `medium` 등)은 무시되고 항상 Cohere Transcribe 2 (2B Q8_0)로 동작합니다.
+   - 참고: *"소리로 자막 생성(실시간)"* 은 내장 `whisper64.dll`을 직접 호출하므로 오프라인 *"소리로 자막 생성..."* 에서만 적용됩니다.
+
+---
+
+## 설정 커스터마이징 (`cohere-shim.ini`)
+
+설치 후 `C:\ProgramData\PotPlayerCohereTranscribe2\cohere-shim.ini`를 메모장 등으로 수정하면 관리자 권한 없이도 동작을 바꿀 수 있습니다.
+
+| 키 | 기본값 | 설명 |
+|---|---|---|
+| `transcript_mode` | `clean` | `clean`(추임새 제거) 또는 `verbatim`(발화 그대로) |
+| `threads` | CPU 논리 스레드 절반(최대 16) | 추론 스레드 수 |
+| `use_vad` | `false` | `true`로 변경 시 내장 Silero VAD v6.3.0 활성화 |
+| `extra_args` | `-sp -ml 70 --flush-after 1` | CrispASR 추가 자막 분할 옵션 |
+| `default_language` | `auto` | 언어 미지정 시 기본 언어 (`ko`, `en`, `ja`, `auto` 등) |
+| `use_fallback` | `false` | `true`로 변경 시 백업된 원본 `whisper-faster.exe.bak` 실행 |
+| `log_file` | `C:\ProgramData\PotPlayerCohereTranscribe2\logs\shim.log` | 실행 로그 경로 |
+
+---
+
+## 소스에서 빌드 (Build from Source)
+
+Windows 기본 `.NET Framework 4` (`csc.exe`) 외에 별도 SDK 설치 없이 PowerShell에서 바로 빌드할 수 있습니다. (`build.ps1`이 WiX v3.14, CrispASR v0.8.57, Silero VAD v6.3.0을 자동으로 내려받습니다.)
+
+```powershell
+.\build.ps1
+```
+
+---
+
+## 오픈소스 라이선스 및 출처 (Credits & Licenses)
+
+- 본 저장소의 Shim 및 설치 스크립트 코드: **MIT License** ([LICENSE](LICENSE))
+- **[CrispStrobe/CrispASR](https://github.com/CrispStrobe/CrispASR)**: 로컬 C++/GGML 추론 엔진 (**MIT License**)
+- **[CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)**: Cohere Transcribe 2 모델 가중치 (**Apache-2.0 License**)
+- **[cstr/cohere-transcribe-2.0-GGUF](https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF)**: Cohere Transcribe 2.0 GGUF 변환 가중치
+- **[snakers4/silero-vad](https://github.com/snakers4/silero-vad)**: Silero VAD (**MIT License**)
+- 팟플레이어 `Whisper-Faster` CLI 슬롯 래퍼 구조는 **[DravenH/crispasr-potplayer](https://github.com/DravenH/crispasr-potplayer)** 프로젝트에서 영감을 받아 Cohere Transcribe 2 및 Windows MSI 패키징에 맞게 새로 작성했습니다.

@@ -73,12 +73,14 @@ array<string> LangTable =
 	"Welsh"
 };
 
-string UserAgent = "PotPlayer-OpenAI-Compatible-Translate/1.0";
+string UserAgent = "PotPlayer-OpenAI-Compatible-Translate/1.1";
 string g_server_input = "";
 string g_chat_url = "";
 string g_models_url = "";
 string g_model = "";
 string g_api_key = "";
+bool g_disable_thinking = true;
+bool g_ctk_supported = true;
 
 dictionary g_cache;
 int g_cache_count = 0;
@@ -91,6 +93,81 @@ void ClearCache()
 	g_cache_count = 0;
 }
 
+string JoinPath(const string &in dir, const string &in file)
+{
+	if (dir.empty()) return file;
+	string d = dir;
+	if (d.Right(1) != "\\" && d.Right(1) != "/") d += "\\";
+	return d + file;
+}
+
+bool TryLoadIniFile(const string &in path)
+{
+	uintptr fp = HostFileOpen(path);
+	if (fp == 0) return false;
+
+	int len = int(HostFileLength(fp));
+	string content = "";
+	if (len > 0 && len < 65536)
+	{
+		content = HostFileRead(fp, len);
+	}
+	HostFileClose(fp);
+
+	if (content.empty()) return false;
+	content.replace("\r", "");
+
+	string iniUrl = "";
+	string iniModel = "";
+	string iniKey = "";
+	string iniDisableThink = "";
+
+	int pos = 0;
+	int total = content.length();
+	while (pos < total)
+	{
+		int nl = content.findFirst("\n", pos);
+		string line = (nl < 0) ? content.substr(pos) : content.substr(pos, nl - pos);
+		pos = (nl < 0) ? total : nl + 1;
+
+		line.Trim();
+		if (line.empty() || line.Left(1) == "#" || line.Left(1) == ";") continue;
+
+		int eq = line.findFirst("=", 0);
+		if (eq <= 0) continue;
+		string k = line.Left(eq);
+		string v = line.substr(eq + 1);
+		k.Trim();
+		k.MakeLower();
+		v.Trim();
+
+		if (k == "url") iniUrl = v;
+		else if (k == "model") iniModel = v;
+		else if (k == "api_key") iniKey = v;
+		else if (k == "disable_thinking") iniDisableThink = v;
+	}
+
+	if (iniUrl.empty()) return false;
+
+	if (!iniDisableThink.empty())
+	{
+		iniDisableThink.MakeLower();
+		g_disable_thinking = (iniDisableThink == "true" || iniDisableThink == "1" || iniDisableThink == "yes");
+	}
+
+	string combined = iniUrl;
+	if (!iniModel.empty()) combined += " | " + iniModel;
+	ParseServerConfig(combined, iniKey);
+	return !g_chat_url.empty();
+}
+
+void LoadLocalIniFallback()
+{
+	string cfgDir = HostGetConfigFolder();
+	if (!cfgDir.empty() && TryLoadIniFile(JoinPath(cfgDir, "openai-translate.ini"))) return;
+	TryLoadIniFile("C:\\ProgramData\\PotPlayerCohereTranscribe2\\openai-translate.ini");
+}
+
 void OnInitialize()
 {
 	string savedInput = HostLoadString("oai_server_input", "");
@@ -98,6 +175,10 @@ void OnInitialize()
 	if (!savedInput.empty())
 	{
 		ParseServerConfig(savedInput, savedKey);
+	}
+	else
+	{
+		LoadLocalIniFallback();
 	}
 }
 
@@ -114,7 +195,7 @@ string GetTitle()
 
 string GetVersion()
 {
-	return "1.0";
+	return "1.1";
 }
 
 string GetDesc()
@@ -378,6 +459,49 @@ void PushContext(const string &in srcLine, const string &in dstLine)
 	}
 }
 
+string SendChatCompletion(const string &in sysPrompt, const string &in userText, bool withNoThink)
+{
+	string modelPart = g_model.empty() ? "" : "\"model\":\"" + JsonEscape(g_model) + "\",";
+	string ctkPart = withNoThink ? "\"chat_template_kwargs\":{\"enable_thinking\":false}," : "";
+	string postData = "{"
+		+ modelPart
+		+ ctkPart
+		+ "\"temperature\":0.1,"
+		+ "\"stream\":false,"
+		+ "\"messages\":["
+		+ "{\"role\":\"system\",\"content\":\"" + JsonEscape(sysPrompt) + "\"},"
+		+ "{\"role\":\"user\",\"content\":\"" + JsonEscape(userText) + "\"}"
+		+ "]}";
+
+	string ret = "";
+	uintptr http = HostOpenHTTP(g_chat_url, UserAgent, BuildAuthHeaders(), postData);
+	if (http != 0)
+	{
+		string json = HostGetContentHTTP(http);
+		HostCloseHTTP(http);
+
+		JsonReader Reader;
+		JsonValue Root;
+		if (Reader.parse(json, Root) && Root.isObject())
+		{
+			ret = ExtractContent(Root);
+			if (!ret.empty())
+			{
+				ret = StripThinkBlocks(ret);
+				ret.replace("\r", "");
+				ret.replace("<br/>", "\n");
+				ret.replace("<br />", "\n");
+				ret.replace("<br  />", "\n");
+				ret.replace("\n\n", "\n");
+				ret.Trim();
+				ret = HostRegExpRemove(ret, "^(Here is|Here's|Translation:)[^:\\n]*:\\s*");
+				ret.Trim();
+			}
+		}
+	}
+	return ret;
+}
+
 string Translate(string Text, string &in SrcLang, string &in DstLang)
 {
 	string inputTrimmed = Text;
@@ -389,6 +513,7 @@ string Translate(string Text, string &in SrcLang, string &in DstLang)
 		string savedInput = HostLoadString("oai_server_input", "");
 		string savedKey = HostLoadString("oai_api_key", "");
 		if (!savedInput.empty()) ParseServerConfig(savedInput, savedKey);
+		if (g_chat_url.empty()) LoadLocalIniFallback();
 		if (g_chat_url.empty()) return "";
 	}
 
@@ -422,41 +547,12 @@ string Translate(string Text, string &in SrcLang, string &in DstLang)
 		}
 	}
 
-	string modelPart = g_model.empty() ? "" : "\"model\":\"" + JsonEscape(g_model) + "\",";
-	string postData = "{"
-		+ modelPart
-		+ "\"temperature\":0.1,"
-		+ "\"stream\":false,"
-		+ "\"messages\":["
-		+ "{\"role\":\"system\",\"content\":\"" + JsonEscape(sysPrompt) + "\"},"
-		+ "{\"role\":\"user\",\"content\":\"" + JsonEscape(Text) + "\"}"
-		+ "]}";
-
-	string ret = "";
-	uintptr http = HostOpenHTTP(g_chat_url, UserAgent, BuildAuthHeaders(), postData);
-	if (http != 0)
+	bool useNoThink = (g_disable_thinking && g_ctk_supported);
+	string ret = SendChatCompletion(sysPrompt, Text, useNoThink);
+	if (ret.empty() && useNoThink)
 	{
-		string json = HostGetContentHTTP(http);
-		HostCloseHTTP(http);
-
-		JsonReader Reader;
-		JsonValue Root;
-		if (Reader.parse(json, Root) && Root.isObject())
-		{
-			ret = ExtractContent(Root);
-			if (!ret.empty())
-			{
-				ret = StripThinkBlocks(ret);
-				ret.replace("\r", "");
-				ret.replace("<br/>", "\n");
-				ret.replace("<br />", "\n");
-				ret.replace("<br  />", "\n");
-				ret.replace("\n\n", "\n");
-				ret.Trim();
-				ret = HostRegExpRemove(ret, "^(Here is|Here's|Translation:)[^:\\n]*:\\s*");
-				ret.Trim();
-			}
-		}
+		ret = SendChatCompletion(sysPrompt, Text, false);
+		if (!ret.empty()) g_ctk_supported = false;
 	}
 
 	if (!ret.empty())

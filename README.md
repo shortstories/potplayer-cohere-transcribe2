@@ -28,11 +28,11 @@
 ## 설치 및 사용 방법 (Install & Usage)
 
 ### 1. MSI 설치
-1. [GitHub Releases](https://github.com/shortstories/potplayer-cohere-transcribe2/releases)에서 `PotPlayer-CohereTranscribe2-Setup-1.2.0-x64.msi` 다운로드
+1. [GitHub Releases](https://github.com/shortstories/potplayer-cohere-transcribe2/releases)에서 `PotPlayer-CohereTranscribe2-Setup-1.2.1-x64.msi` 다운로드
 2. 더블클릭 후 UAC 관리자 권한 승인 (팟플레이어 경로·GPU 자동 탐지 및 런타임/모델/실시간 번역 플러그인 설치 진행)
 3. 비표준 경로 또는 특정 백엔드(`cuda13`, `cuda`, `cpu`)를 강제하려면 명령 프롬프트에서 실행:
    ```cmd
-   msiexec /i PotPlayer-CohereTranscribe2-Setup-1.2.0-x64.msi POTPLAYERDIR="D:\PotPlayer" CRISPASRBUILD="cuda13"
+   msiexec /i PotPlayer-CohereTranscribe2-Setup-1.2.1-x64.msi POTPLAYERDIR="D:\PotPlayer" CRISPASRBUILD="cuda13"
    ```
 
 ### 2. 팟플레이어에서 실행
@@ -52,7 +52,8 @@ MSI(v1.2.0+)는 `Extension\Subtitle\Translate\SubtitleTranslate - OpenAI Compati
      - `| 모델명`을 생략하면 `/v1/models`에서 첫 번째 모델을 자동 감지합니다.
    - **API 키 (선택)**: LAN 로컬 서버는 비워 두어도 됩니다.
 3. **실시간 자막 번역 → 항상 사용** 체크 후 **대상 언어(한국어 등)** 선택
-   - `<think>...</think>` 추론 블록 자동 제거, 최근 4줄 문맥(슬라이딩 윈도우) 유지, 메모리 캐시를 지원합니다.
+   - `<think>...</think>` 추론 블록 제거 및 `enable_thinking: false` 자동 적용(추론형 모델 약 3.4× 가속, 미지원 API는 자동 폴백), 최근 4줄 문맥 유지, 메모리 캐시를 지원합니다.
+   - 계정 설정 창 대신 `%APPDATA%\PotPlayerMini64\openai-translate.ini` 또는 `C:\ProgramData\PotPlayerCohereTranscribe2\openai-translate.ini`에 `url=...`, `model=...`, `api_key=...`, `disable_thinking=true`를 미리 적어 두는 파일 설정도 지원합니다.
 
 ---
 

@@ -28,11 +28,11 @@
 ## 설치 및 사용 방법 (Install & Usage)
 
 ### 1. MSI 설치
-1. [GitHub Releases](https://github.com/shortstories/potplayer-cohere-transcribe2/releases)에서 `PotPlayer-CohereTranscribe2-Setup-1.2.1-x64.msi` 다운로드
+1. [GitHub Releases](https://github.com/shortstories/potplayer-cohere-transcribe2/releases)에서 `PotPlayer-CohereTranscribe2-Setup-1.2.2-x64.msi` 다운로드
 2. 더블클릭 후 UAC 관리자 권한 승인 (팟플레이어 경로·GPU 자동 탐지 및 런타임/모델/실시간 번역 플러그인 설치 진행)
 3. 비표준 경로 또는 특정 백엔드(`cuda13`, `cuda`, `cpu`)를 강제하려면 명령 프롬프트에서 실행:
    ```cmd
-   msiexec /i PotPlayer-CohereTranscribe2-Setup-1.2.1-x64.msi POTPLAYERDIR="D:\PotPlayer" CRISPASRBUILD="cuda13"
+   msiexec /i PotPlayer-CohereTranscribe2-Setup-1.2.2-x64.msi POTPLAYERDIR="D:\PotPlayer" CRISPASRBUILD="cuda13"
    ```
 
 ### 2. 팟플레이어에서 실행

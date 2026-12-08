@@ -73,7 +73,7 @@ array<string> LangTable =
 	"Welsh"
 };
 
-string UserAgent = "PotPlayer-OpenAI-Compatible-Translate/1.1";
+string UserAgent = "PotPlayer-OpenAI-Compatible-Translate/1.2";
 string g_server_input = "";
 string g_chat_url = "";
 string g_models_url = "";
@@ -195,7 +195,7 @@ string GetTitle()
 
 string GetVersion()
 {
-	return "1.1";
+	return "1.2";
 }
 
 string GetDesc()
@@ -365,13 +365,13 @@ void AutoDetectModel()
 
 string JsonEscape(const string &in s)
 {
-	string out = s;
-	out.replace("\\", "\\\\");
-	out.replace("\"", "\\\"");
-	out.replace("\r", "");
-	out.replace("\n", "\\n");
-	out.replace("\t", "\\t");
-	return out;
+	string res = s;
+	res.replace("\\", "\\\\");
+	res.replace("\"", "\\\"");
+	res.replace("\r", "");
+	res.replace("\n", "\\n");
+	res.replace("\t", "\\t");
+	return res;
 }
 
 string StripThinkBlocks(const string &in text)

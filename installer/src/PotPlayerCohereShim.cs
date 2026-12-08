@@ -1424,6 +1424,7 @@ static class PotPlayerCohereShim
                 "-no-cnv",
                 "-c", "16384",
                 "-ngl", "99",
+                "-fa", "on",
                 "--temp", "0",
                 "--no-warmup",
                 "-n", maxTokens.ToString(CultureInfo.InvariantCulture),
@@ -1474,7 +1475,7 @@ static class PotPlayerCohereShim
 
     static int TranslateViaLocalPlamoCli(
         List<SrtCue> cues, string[] translated, string llamaExe, string localModel,
-        string targetIso, int localBatchSize)
+        string targetIso, int localBatchSize, int localConcurrency)
     {
         if (string.IsNullOrEmpty(llamaExe) || !File.Exists(llamaExe)
             || string.IsNullOrEmpty(localModel) || !File.Exists(localModel))
@@ -1497,7 +1498,7 @@ static class PotPlayerCohereShim
         {
             int cueIdx = pending[i];
             int lineLen = FlattenCueText(cues[cueIdx].Text).Length + 6;
-            if (cur.Count > 0 && (cur.Count >= localBatchSize || curChars + lineLen > 4500))
+            if (cur.Count > 0 && (cur.Count >= localBatchSize || curChars + lineLen > 7500))
             {
                 chunks.Add(cur);
                 cur = new List<int>();
@@ -1509,8 +1510,9 @@ static class PotPlayerCohereShim
         if (cur.Count > 0) chunks.Add(cur);
 
         int okTotal = 0;
-        foreach (List<int> chunk in chunks)
+        Parallel.For(0, chunks.Count, new ParallelOptions { MaxDegreeOfParallelism = localConcurrency }, cIdx =>
         {
+            List<int> chunk = chunks[cIdx];
             var bodySb = new StringBuilder();
             for (int j = 0; j < chunk.Count; j++)
             {
@@ -1527,46 +1529,59 @@ static class PotPlayerCohereShim
 
             string rawOut = RunLlamaCompletionCli(llamaExe, localModel, prompt, maxTokens);
             string[] parsed = ParseNumberedTranslations(rawOut, chunk.Count);
+            int chunkOk = 0;
             for (int j = 0; j < chunk.Count; j++)
             {
                 if (!string.IsNullOrEmpty(parsed[j]))
                 {
                     translated[chunk[j]] = parsed[j];
-                    okTotal++;
+                    chunkOk++;
                 }
             }
-        }
+            if (chunkOk > 0) Interlocked.Add(ref okTotal, chunkOk);
+        });
 
-        // Single small fallback pass for any cues missed by batch numbering
         var missed = new List<int>();
         for (int i = 0; i < cues.Count; i++)
         {
             if (string.IsNullOrEmpty(translated[i])) missed.Add(i);
         }
-        if (missed.Count > 0 && missed.Count <= 16 && !(chunks.Count == 1 && missed.Count == pending.Count))
+        int retryCap = Math.Min(60, missed.Count);
+        if (retryCap > 0 && !(chunks.Count == 1 && missed.Count == pending.Count))
         {
-            var retrySb = new StringBuilder();
-            for (int j = 0; j < missed.Count; j++)
+            var retryChunks = new List<List<int>>();
+            for (int i = 0; i < retryCap; i += 30)
             {
-                if (j > 0) retrySb.Append('\n');
-                string line = FlattenCueText(cues[missed[j]].Text);
-                if (missed.Count == 1) retrySb.Append(line);
-                else retrySb.Append(j + 1).Append(". ").Append(line);
+                retryChunks.Add(missed.GetRange(i, Math.Min(30, retryCap - i)));
             }
-            string retryPrompt = "<|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:msg|>"
-                + retrySb.ToString()
-                + "<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>" + targetIso + "<|plamo:msg|>";
-            int retryMax = Math.Min(4096, Math.Max(256, retrySb.Length * 3));
-            string retryOut = RunLlamaCompletionCli(llamaExe, localModel, retryPrompt, retryMax);
-            string[] retryParsed = ParseNumberedTranslations(retryOut, missed.Count);
-            for (int j = 0; j < missed.Count; j++)
+            Parallel.For(0, retryChunks.Count, new ParallelOptions { MaxDegreeOfParallelism = localConcurrency }, rIdx =>
             {
-                if (!string.IsNullOrEmpty(retryParsed[j]))
+                List<int> rc = retryChunks[rIdx];
+                var retrySb = new StringBuilder();
+                for (int j = 0; j < rc.Count; j++)
                 {
-                    translated[missed[j]] = retryParsed[j];
-                    okTotal++;
+                    if (j > 0) retrySb.Append('\n');
+                    string line = FlattenCueText(cues[rc[j]].Text);
+                    if (rc.Count == 1) retrySb.Append(line);
+                    else retrySb.Append(j + 1).Append(". ").Append(line);
                 }
-            }
+                string retryPrompt = "<|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:msg|>"
+                    + retrySb.ToString()
+                    + "<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>" + targetIso + "<|plamo:msg|>";
+                int retryMax = Math.Min(4096, Math.Max(256, retrySb.Length * 3));
+                string retryOut = RunLlamaCompletionCli(llamaExe, localModel, retryPrompt, retryMax);
+                string[] retryParsed = ParseNumberedTranslations(retryOut, rc.Count);
+                int chunkOk = 0;
+                for (int j = 0; j < rc.Count; j++)
+                {
+                    if (!string.IsNullOrEmpty(retryParsed[j]))
+                    {
+                        translated[rc[j]] = retryParsed[j];
+                        chunkOk++;
+                    }
+                }
+                if (chunkOk > 0) Interlocked.Add(ref okTotal, chunkOk);
+            });
         }
 
         return okTotal;
@@ -1595,8 +1610,9 @@ static class PotPlayerCohereShim
         string[] translated = new string[cues.Count];
 
         int batchSize = GetCfgInt(cfg, "translate_batch_size", 30, 1, 100);
-        int localBatchSize = GetCfgInt(cfg, "translate_local_batch_size", 80, 1, 200);
+        int localBatchSize = GetCfgInt(cfg, "translate_local_batch_size", 150, 1, 250);
         int concurrency = GetCfgInt(cfg, "translate_concurrency", 4, 1, 16);
+        int localConcurrency = GetCfgInt(cfg, "translate_local_concurrency", 3, 1, 8);
         string layout = GetCfg(cfg, "translate_layout", "translated").Trim().ToLowerInvariant();
 
         string defaultLlama = PickExisting(
@@ -1631,7 +1647,7 @@ static class PotPlayerCohereShim
 
         if (remaining > 0 && (mode == "local" || mode == "hybrid"))
         {
-            localCount = TranslateViaLocalPlamoCli(cues, translated, llamaExe, localModel, targetIso, localBatchSize);
+            localCount = TranslateViaLocalPlamoCli(cues, translated, llamaExe, localModel, targetIso, localBatchSize, localConcurrency);
         }
 
         int applied = 0;

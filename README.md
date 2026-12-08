@@ -79,8 +79,10 @@
 | `translate_target` | `ko` | 목표 언어 코드 (`ko`, `en`, `ja`, `zh` 등; 동일 언어는 자동 스킵) |
 | `translate_layout` | `translated` | `translated` (번역만), `dual_top` (원문 위), `dual_bottom` (번역 위) |
 | `translate_api_url` | `(자동 연동)` | 비워 두면 `%APPDATA%\PotPlayer64\openai-translate.ini` 재사용 |
-| `translate_llama_exe` | `C:\ProgramData\PotPlayerCohereTranscribe2\llama\llama-completion.exe` | 로컬 단일 CLI 번역 실행 파일 (`llama.cpp` Vulkan) |
+| `translate_llama_exe` | `C:\ProgramData\PotPlayerCohereTranscribe2\llama\llama-completion.exe` | 로컬 단일 CLI 번역 실행 파일 (`llama.cpp` CUDA/Vulkan) |
 | `translate_local_model` | `C:\ProgramData\PotPlayerCohereTranscribe2\models\plamo-3-translate-2b-Q4_K_M.gguf` | 로컬 폴백 번역 모델 (`PLaMo-3-Translate-2B`) |
+| `translate_local_batch_size` | `150` | 로컬 단일 CLI 묶음 줄 수 |
+| `translate_local_concurrency` | `3` | 로컬 단일 CLI 병렬 워커 수 (RTX 5090 등 고용량 VRAM은 `4` 권장) |
 | `log_file` | `C:\ProgramData\PotPlayerCohereTranscribe2\logs\shim.log` | 실행 로그 경로 |
 
 ---

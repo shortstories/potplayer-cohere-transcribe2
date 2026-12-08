@@ -701,8 +701,9 @@ static class SetupHelper
         string trLlamaExe = ReadIniValue(IniPath, "translate_llama_exe") ?? Path.Combine(ProgramDataDir, @"llama\llama-completion.exe");
         string trLocalModel = ReadIniValue(IniPath, "translate_local_model") ?? Path.Combine(ProgramDataDir, @"models\plamo-3-translate-2b-Q4_K_M.gguf");
         string trBatch = ReadIniValue(IniPath, "translate_batch_size") ?? "30";
-        string trLocalBatch = ReadIniValue(IniPath, "translate_local_batch_size") ?? "80";
+        string trLocalBatch = ReadIniValue(IniPath, "translate_local_batch_size") ?? "150";
         string trConc = ReadIniValue(IniPath, "translate_concurrency") ?? "4";
+        string trLocalConc = ReadIniValue(IniPath, "translate_local_concurrency") ?? "3";
 
         var iniLines = new[]
         {
@@ -735,7 +736,8 @@ static class SetupHelper
             "translate_local_model=" + trLocalModel,
             "translate_batch_size=" + trBatch,
             "translate_local_batch_size=" + trLocalBatch,
-            "translate_concurrency=" + trConc
+            "translate_concurrency=" + trConc,
+            "translate_local_concurrency=" + trLocalConc
         };
         File.WriteAllLines(IniPath, iniLines, new UTF8Encoding(false));
         GrantUsersModifyOnFile(IniPath);

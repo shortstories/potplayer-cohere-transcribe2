@@ -606,11 +606,150 @@ static class PotPlayerCohereShim
         return string.Format(CultureInfo.InvariantCulture, "{0:D2}:{1:D2}:{2:D2},{3:D3}", hours, mins, secs, millis);
     }
 
+    static bool IsAllDigitsStr(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return false;
+        for (int i = 0; i < s.Length; i++)
+        {
+            if (!char.IsDigit(s[i])) return false;
+        }
+        return true;
+    }
+
+    static string StripRepetitionLoops(string text)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length < 6) return text ?? "";
+
+        var sb = new StringBuilder(text.Length);
+        int n = text.Length;
+        bool strippedAny = false;
+        int i = 0;
+
+        while (i < n)
+        {
+            int skipTo = -1;
+            int maxUnit = Math.Min(16, (n - i) / 5);
+
+            for (int len = 1; len <= maxUnit; len++)
+            {
+                if (text[i] != text[i + len]) continue;
+
+                int minReps = (len == 1) ? 6 : 5;
+                if (i + len * minReps > n) continue;
+
+                bool allDigits = true;
+                for (int d = 0; d < len; d++)
+                {
+                    if (!char.IsDigit(text[i + d])) { allDigits = false; break; }
+                }
+                if (allDigits) continue;
+
+                int reps = 1;
+                int pos = i + len;
+                while (pos + len <= n)
+                {
+                    bool eq = true;
+                    for (int k = 0; k < len; k++)
+                    {
+                        if (text[i + k] != text[pos + k]) { eq = false; break; }
+                    }
+                    if (!eq) break;
+                    reps++;
+                    pos += len;
+                }
+
+                if (reps >= minReps)
+                {
+                    if (len > 1 && pos < n)
+                    {
+                        int prefixLen = 0;
+                        while (prefixLen < len - 1 && pos + prefixLen < n && text[i + prefixLen] == text[pos + prefixLen])
+                        {
+                            prefixLen++;
+                        }
+                        if (prefixLen > 0)
+                        {
+                            int afterPrefix = pos + prefixLen;
+                            if (afterPrefix == n || char.IsWhiteSpace(text[afterPrefix]) || IsClosingOrPunctAttachChar(text[afterPrefix]))
+                            {
+                                pos = afterPrefix;
+                            }
+                        }
+                    }
+                    skipTo = pos;
+                    break;
+                }
+            }
+
+            if (skipTo > i)
+            {
+                strippedAny = true;
+                i = skipTo;
+                while (i < n && (text[i] == ' ' || text[i] == ',' || text[i] == '\u3001' || text[i] == '\uFF0C'))
+                {
+                    i++;
+                }
+            }
+            else
+            {
+                sb.Append(text[i]);
+                i++;
+            }
+        }
+
+        string res = sb.ToString().Trim();
+        if (strippedAny)
+        {
+            res = res.TrimEnd(' ', ',', '\u3001', '\uFF0C');
+        }
+        return res;
+    }
+
+    static List<TimedToken> StripRepeatingTokenRuns(List<TimedToken> tokens)
+    {
+        if (tokens == null || tokens.Count < 5) return tokens;
+        var kept = new List<TimedToken>(tokens.Count);
+        int i = 0;
+        while (i < tokens.Count)
+        {
+            string key = (tokens[i].Text ?? "").Trim();
+            if (key.Length == 0 || IsAllDigitsStr(key))
+            {
+                kept.Add(tokens[i]);
+                i++;
+                continue;
+            }
+            int j = i + 1;
+            while (j < tokens.Count && string.Equals((tokens[j].Text ?? "").Trim(), key, StringComparison.Ordinal))
+            {
+                j++;
+            }
+            int runLen = j - i;
+            int minRun = (key.Length == 1) ? 6 : 5;
+            if (runLen < minRun)
+            {
+                for (int k = i; k < j; k++) kept.Add(tokens[k]);
+            }
+            i = j;
+        }
+        return kept;
+    }
+
     static void AppendSplitFallbackCues(List<SrtCue> cues, int segFrom, int segTo, string segText, int maxLineChars)
     {
         if (string.IsNullOrWhiteSpace(segText)) return;
-        string clean = Regex.Replace(segText.Trim(), @"\s+", " ").Trim();
+        string rawClean = Regex.Replace(segText.Trim(), @"\s+", " ").Trim();
+        if (rawClean.Length == 0) return;
+
+        int origLen = rawClean.Length;
+        string clean = StripRepetitionLoops(rawClean);
         if (clean.Length == 0) return;
+
+        if (clean.Length < origLen / 2)
+        {
+            segTo = Math.Min(segTo, segFrom + Math.Max(1500, clean.Length * 250));
+            if (segTo < segFrom + 50) segTo = segFrom + 50;
+        }
 
         int limit = Math.Max(8, GetEffectiveMaxChars(clean, maxLineChars));
         if (clean.Length <= limit)
@@ -707,6 +846,7 @@ static class PotPlayerCohereShim
 
     static void AppendCueWithSafety(List<SrtCue> cues, int start, int end, string text, int effectiveMaxChars, int maxLineChars)
     {
+        text = StripRepetitionLoops(text);
         if (string.IsNullOrEmpty(text)) return;
         if (text.Length > effectiveMaxChars * 2)
         {
@@ -828,6 +968,12 @@ static class PotPlayerCohereShim
             if (tokens.Count == 0)
             {
                 AppendSplitFallbackCues(cues, segFrom, segTo, segText, maxLineChars);
+                continue;
+            }
+
+            tokens = StripRepeatingTokenRuns(tokens);
+            if (tokens.Count == 0)
+            {
                 continue;
             }
 
@@ -1938,7 +2084,7 @@ static class PotPlayerCohereShim
         int maxLineChars = GetCfgInt(cfg, "max_line_chars", 70, 16, 200);
         int pauseSplitMs = GetCfgInt(cfg, "pause_split_ms", 550, 150, 5000);
         int maxCueMs = GetCfgInt(cfg, "max_cue_ms", 6500, 1500, 30000);
-        string extraArgs = GetCfg(cfg, "extra_args", "-vp 150 -vsd 1500 -vmsd 15");
+        string extraArgs = GetCfg(cfg, "extra_args", "-vp 150 -vsd 1500 -vmsd 15 --frequency-penalty 0.2");
 
         if (!File.Exists(crispExe) || !File.Exists(modelPath))
         {

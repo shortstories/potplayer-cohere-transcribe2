@@ -608,7 +608,7 @@ static class SetupHelper
         Directory.CreateDirectory(LogsDir);
         GrantUsersModifyOnDirectory(LogsDir);
 
-        Log("=== SetupHelper v1.0.0 install start: installDir=" + installDir + ", potOverride=" + potOverride + ", buildOverride=" + buildOverride);
+        Log("=== SetupHelper v1.1.0 install start: installDir=" + installDir + ", potOverride=" + potOverride + ", buildOverride=" + buildOverride);
 
         string potDir = FindPotPlayerDir(potOverride);
         if (string.IsNullOrEmpty(potDir))
@@ -688,7 +688,7 @@ static class SetupHelper
         string iniThreads = ReadIniValue(IniPath, "threads") ?? threads.ToString();
         string useVad = ReadIniValue(IniPath, "use_vad") ?? "true";
         string useWordSrt = ReadIniValue(IniPath, "use_word_srt") ?? "true";
-        string extraArgs = ReadIniValue(IniPath, "extra_args") ?? "-vp 150 -vsd 1500 -vmsd 15";
+        string extraArgs = ReadIniValue(IniPath, "extra_args") ?? "-vp 150 -vsd 1500 -vmsd 15 --frequency-penalty 0.2";
         string defLang = ReadIniValue(IniPath, "default_language") ?? "auto";
         string useFallback = ReadIniValue(IniPath, "use_fallback") ?? "false";
         string trMode = ReadIniValue(IniPath, "translate_mode") ?? "off";
@@ -752,7 +752,7 @@ static class SetupHelper
             "deployed_translate_as=" + deployedTranslateAs
         };
         File.WriteAllLines(StatePath, stateLines, new UTF8Encoding(false));
-        Log("=== SetupHelper v1.0.0 install complete ===");
+        Log("=== SetupHelper v1.1.0 install complete ===");
         return 0;
     }
 

@@ -688,7 +688,7 @@ static class SetupHelper
         string iniThreads = ReadIniValue(IniPath, "threads") ?? threads.ToString();
         string useVad = ReadIniValue(IniPath, "use_vad") ?? "true";
         string useWordSrt = ReadIniValue(IniPath, "use_word_srt") ?? "true";
-        string extraArgs = ReadIniValue(IniPath, "extra_args") ?? "-vp 100";
+        string extraArgs = ReadIniValue(IniPath, "extra_args") ?? "-vp 150 -vsd 1500 -vmsd 25";
         string defLang = ReadIniValue(IniPath, "default_language") ?? "auto";
         string useFallback = ReadIniValue(IniPath, "use_fallback") ?? "false";
         string trMode = ReadIniValue(IniPath, "translate_mode") ?? "off";
@@ -701,7 +701,7 @@ static class SetupHelper
         string trLlamaExe = ReadIniValue(IniPath, "translate_llama_exe") ?? Path.Combine(ProgramDataDir, @"llama\llama-completion.exe");
         string trLocalModel = ReadIniValue(IniPath, "translate_local_model") ?? Path.Combine(ProgramDataDir, @"models\plamo-3-translate-2b-Q4_K_M.gguf");
         string trBatch = ReadIniValue(IniPath, "translate_batch_size") ?? "30";
-        string trLocalBatch = ReadIniValue(IniPath, "translate_local_batch_size") ?? "150";
+        string trLocalBatch = ReadIniValue(IniPath, "translate_local_batch_size") ?? "80";
         string trConc = ReadIniValue(IniPath, "translate_concurrency") ?? "4";
         string trLocalConc = ReadIniValue(IniPath, "translate_local_concurrency") ?? "3";
 

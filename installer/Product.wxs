@@ -11,14 +11,14 @@
              Compressed="yes"
              InstallScope="perMachine"
              Platform="x64"
-             Description="PotPlayer Cohere Transcribe 2 (2B Q8_0, clean mode) Whisper-Faster Shim Installer" />
+             Description="PotPlayer Cohere Transcribe 2 (2B Q8_0, verbatim + Silero VAD) Whisper-Faster Shim Installer" />
 
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <Property Id="POTPLAYERDIR" Secure="yes" />
     <Property Id="CRISPASRBUILD" Value="auto" Secure="yes" />
-    <Property Id="ARPCOMMENTS" Value="Integrates Cohere Transcribe 2 (2B Q8_0, clean mode) into PotPlayer via CrispASR with GPU auto-detection." />
+    <Property Id="ARPCOMMENTS" Value="Integrates Cohere Transcribe 2 (2B Q8_0, verbatim + Silero VAD) into PotPlayer via CrispASR with GPU auto-detection." />
 
     <UIRef Id="WixUI_Minimal" />
     <WixVariable Id="WixUILicenseRtf" Value="installer\License.rtf" />

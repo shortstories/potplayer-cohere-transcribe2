@@ -70,9 +70,9 @@
 | `batch_size` | VRAM ≥20GB: `32`, ≥10GB: `16`, 기타: `8` | `CRISPASR_COHERE_V2_BATCH` 청크 배치 크기 (장편 영상 속도 핵심) |
 | `transcript_mode` | `verbatim` | `verbatim`(발화 그대로, 추임새·짧은 대사 보존) 또는 `clean`(추임새 제거) |
 | `threads` | CPU 논리 스레드 절반(최대 16) | 추론 스레드 수 |
-| `use_vad` | `true` | 내장 Silero VAD v6.3.0 활성화 (무음·BGM 구간 스킵 방지) |
+| `use_vad` | `true` | 내장 Silero VAD v6.3.0 활성화 (무음·BGM 구간 스킵 방지; `vad_model_path`에 `firered`, `webrtc` 등 내장 VAD 이름 지정 가능) |
 | `use_word_srt` | `true` | 네이티브 10ms 단어 타임스탬프(`-ojf`) 기반 정밀 SRT 싱크 생성 |
-| `extra_args` | `-vp 100` | CrispASR 추가 옵션 (`-vp 100`: VAD 발화 패딩 100ms, `use_word_srt=true`일 때 `-sp`/`-ml` 자동 제거) |
+| `extra_args` | `-vp 150 -vsd 1500 -vmsd 25` | CrispASR 추가 옵션 (`-vp 150`: 패딩 150ms, `-vsd 1500`: 1.5초 이상 침묵 시 분할, `-vmsd 25`: 최대 25초 묶음; `use_word_srt=true`일 때 `-sp`/`-ml` 자동 제거) |
 | `default_language` | `auto` | 언어 미지정 시 기본 언어 (`ko`, `en`, `ja`, `auto` 등) |
 | `use_fallback` | `false` | `true`로 변경 시 백업된 원본 `whisper-faster.exe.bak` 실행 |
 | `translate_mode` | `off` | 원큐 배치 번역 (`off`, `hybrid`, `lan`, `local`) |
@@ -81,7 +81,7 @@
 | `translate_api_url` | `(자동 연동)` | 비워 두면 `%APPDATA%\PotPlayer64\openai-translate.ini` 재사용 |
 | `translate_llama_exe` | `C:\ProgramData\PotPlayerCohereTranscribe2\llama\llama-completion.exe` | 로컬 단일 CLI 번역 실행 파일 (`llama.cpp` CUDA/Vulkan) |
 | `translate_local_model` | `C:\ProgramData\PotPlayerCohereTranscribe2\models\plamo-3-translate-2b-Q4_K_M.gguf` | 로컬 폴백 번역 모델 (`PLaMo-3-Translate-2B`) |
-| `translate_local_batch_size` | `150` | 로컬 단일 CLI 묶음 줄 수 |
+| `translate_local_batch_size` | `80` | 로컬 단일 CLI 묶음 줄 수 |
 | `translate_local_concurrency` | `3` | 로컬 단일 CLI 병렬 워커 수 (RTX 5090 등 고용량 VRAM은 `4` 권장) |
 | `log_file` | `C:\ProgramData\PotPlayerCohereTranscribe2\logs\shim.log` | 실행 로그 경로 |
 

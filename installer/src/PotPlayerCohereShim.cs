@@ -1228,7 +1228,7 @@ static class PotPlayerCohereShim
 
         if (expectedCount == 1)
         {
-            string single = Regex.Replace(cleaned, @"^\s*\[?\d+\]?\s*[.)：:\]]\s*", "");
+            string single = Regex.Replace(cleaned, @"^\s*\[?\d+\]?\s*[.)：:\]、\-]\s*", "");
             single = Regex.Replace(single, @"\s*\r?\n\s*", " ").Trim();
             if (single.Length > 0) result[0] = single;
             return result;
@@ -1244,7 +1244,7 @@ static class PotPlayerCohereShim
             if (line.Length == 0) continue;
             nonEmpty.Add(line);
 
-            var m = Regex.Match(line, @"^\s*\[?(\d+)\]?\s*[.)：:\]]\s*(.+)$");
+            var m = Regex.Match(line, @"^\s*\[?(\d+)\]?\s*[.)：:\]、\-]\s*(.+)$");
             if (!m.Success) m = Regex.Match(line, @"^\s*\[(\d+)\]\s+(.+)$");
             if (m.Success)
             {
@@ -1396,7 +1396,7 @@ static class PotPlayerCohereShim
                     int status;
                     string raw = CallLanChatCompletion(oai, sysPrompt, FlattenCueText(cues[idx].Text), noThink, out status);
                     string clean = CleanTranslationOutput(raw);
-                    clean = Regex.Replace(clean, @"^\s*\[?\d+\]?\s*[.)：:\]]\s*", "").Trim();
+                    clean = Regex.Replace(clean, @"^\s*\[?\d+\]?\s*[.)：:\]、\-]\s*", "").Trim();
                     if (!string.IsNullOrEmpty(clean))
                     {
                         translated[idx] = clean;
@@ -1473,24 +1473,22 @@ static class PotPlayerCohereShim
         }
     }
 
-    static int TranslateViaLocalPlamoCli(
-        List<SrtCue> cues, string[] translated, string llamaExe, string localModel,
-        string targetIso, int localBatchSize, int localConcurrency)
+    static List<int> CollectUntranslatedIndices(int cueCount, string[] translated)
     {
-        if (string.IsNullOrEmpty(llamaExe) || !File.Exists(llamaExe)
-            || string.IsNullOrEmpty(localModel) || !File.Exists(localModel))
+        var list = new List<int>();
+        for (int i = 0; i < cueCount; i++)
         {
-            Log("WARN: Local PLaMo CLI skipped (missing exe=" + llamaExe + " or model=" + localModel + ")");
-            return 0;
+            if (string.IsNullOrEmpty(translated[i])) list.Add(i);
         }
+        return list;
+    }
 
-        var pending = new List<int>();
-        for (int i = 0; i < cues.Count; i++)
-        {
-            if (string.IsNullOrEmpty(translated[i])) pending.Add(i);
-        }
-        if (pending.Count == 0) return 0;
-
+    static int RunPlamoCliPass(
+        List<SrtCue> cues, string[] translated, List<int> pending,
+        string llamaExe, string localModel, string targetIso,
+        int maxLinesPerChunk, int maxCharsPerChunk, int localConcurrency,
+        out int chunkCount)
+    {
         var chunks = new List<List<int>>();
         var cur = new List<int>();
         int curChars = 0;
@@ -1498,7 +1496,7 @@ static class PotPlayerCohereShim
         {
             int cueIdx = pending[i];
             int lineLen = FlattenCueText(cues[cueIdx].Text).Length + 6;
-            if (cur.Count > 0 && (cur.Count >= localBatchSize || curChars + lineLen > 7500))
+            if (cur.Count > 0 && (cur.Count >= maxLinesPerChunk || curChars + lineLen > maxCharsPerChunk))
             {
                 chunks.Add(cur);
                 cur = new List<int>();
@@ -1508,6 +1506,7 @@ static class PotPlayerCohereShim
             curChars += lineLen;
         }
         if (cur.Count > 0) chunks.Add(cur);
+        chunkCount = chunks.Count;
 
         int okTotal = 0;
         Parallel.For(0, chunks.Count, new ParallelOptions { MaxDegreeOfParallelism = localConcurrency }, cIdx =>
@@ -1540,48 +1539,47 @@ static class PotPlayerCohereShim
             }
             if (chunkOk > 0) Interlocked.Add(ref okTotal, chunkOk);
         });
+        return okTotal;
+    }
 
-        var missed = new List<int>();
-        for (int i = 0; i < cues.Count; i++)
+    static int TranslateViaLocalPlamoCli(
+        List<SrtCue> cues, string[] translated, string llamaExe, string localModel,
+        string targetIso, int localBatchSize, int localConcurrency)
+    {
+        if (string.IsNullOrEmpty(llamaExe) || !File.Exists(llamaExe)
+            || string.IsNullOrEmpty(localModel) || !File.Exists(localModel))
         {
-            if (string.IsNullOrEmpty(translated[i])) missed.Add(i);
+            Log("WARN: Local PLaMo CLI skipped (missing exe=" + llamaExe + " or model=" + localModel + ")");
+            return 0;
         }
-        int retryCap = Math.Min(60, missed.Count);
-        if (retryCap > 0 && !(chunks.Count == 1 && missed.Count == pending.Count))
+
+        List<int> pending = CollectUntranslatedIndices(cues.Count, translated);
+        if (pending.Count == 0) return 0;
+
+        int initialChunks;
+        int okTotal = RunPlamoCliPass(
+            cues, translated, pending, llamaExe, localModel, targetIso,
+            localBatchSize, 4500, localConcurrency, out initialChunks);
+
+        List<int> missed = CollectUntranslatedIndices(cues.Count, translated);
+        if (missed.Count > 0 && !(initialChunks == 1 && missed.Count == pending.Count))
         {
-            var retryChunks = new List<List<int>>();
-            for (int i = 0; i < retryCap; i += 30)
+            int pass1Chunks;
+            okTotal += RunPlamoCliPass(
+                cues, translated, missed, llamaExe, localModel, targetIso,
+                20, 4500, localConcurrency, out pass1Chunks);
+
+            List<int> missed2 = CollectUntranslatedIndices(cues.Count, translated);
+            if (missed2.Count > 0 && (missed2.Count < missed.Count || missed2.Count <= 120))
             {
-                retryChunks.Add(missed.GetRange(i, Math.Min(30, retryCap - i)));
+                int pass2Chunks;
+                okTotal += RunPlamoCliPass(
+                    cues, translated, missed2, llamaExe, localModel, targetIso,
+                    5, 4500, localConcurrency, out pass2Chunks);
             }
-            Parallel.For(0, retryChunks.Count, new ParallelOptions { MaxDegreeOfParallelism = localConcurrency }, rIdx =>
-            {
-                List<int> rc = retryChunks[rIdx];
-                var retrySb = new StringBuilder();
-                for (int j = 0; j < rc.Count; j++)
-                {
-                    if (j > 0) retrySb.Append('\n');
-                    string line = FlattenCueText(cues[rc[j]].Text);
-                    if (rc.Count == 1) retrySb.Append(line);
-                    else retrySb.Append(j + 1).Append(". ").Append(line);
-                }
-                string retryPrompt = "<|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:msg|>"
-                    + retrySb.ToString()
-                    + "<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>" + targetIso + "<|plamo:msg|>";
-                int retryMax = Math.Min(4096, Math.Max(256, retrySb.Length * 3));
-                string retryOut = RunLlamaCompletionCli(llamaExe, localModel, retryPrompt, retryMax);
-                string[] retryParsed = ParseNumberedTranslations(retryOut, rc.Count);
-                int chunkOk = 0;
-                for (int j = 0; j < rc.Count; j++)
-                {
-                    if (!string.IsNullOrEmpty(retryParsed[j]))
-                    {
-                        translated[rc[j]] = retryParsed[j];
-                        chunkOk++;
-                    }
-                }
-                if (chunkOk > 0) Interlocked.Add(ref okTotal, chunkOk);
-            });
+
+            List<int> finalMissed = CollectUntranslatedIndices(cues.Count, translated);
+            Log("Translate local retry: pass1Missed=" + missed.Count + " -> pass2Missed=" + missed2.Count + " -> finalMissed=" + finalMissed.Count);
         }
 
         return okTotal;
@@ -1610,7 +1608,7 @@ static class PotPlayerCohereShim
         string[] translated = new string[cues.Count];
 
         int batchSize = GetCfgInt(cfg, "translate_batch_size", 30, 1, 100);
-        int localBatchSize = GetCfgInt(cfg, "translate_local_batch_size", 150, 1, 250);
+        int localBatchSize = GetCfgInt(cfg, "translate_local_batch_size", 80, 1, 250);
         int concurrency = GetCfgInt(cfg, "translate_concurrency", 4, 1, 16);
         int localConcurrency = GetCfgInt(cfg, "translate_local_concurrency", 3, 1, 8);
         string layout = GetCfg(cfg, "translate_layout", "translated").Trim().ToLowerInvariant();
@@ -1840,7 +1838,7 @@ static class PotPlayerCohereShim
         int maxLineChars = GetCfgInt(cfg, "max_line_chars", 70, 16, 200);
         int pauseSplitMs = GetCfgInt(cfg, "pause_split_ms", 550, 150, 5000);
         int maxCueMs = GetCfgInt(cfg, "max_cue_ms", 6500, 1500, 30000);
-        string extraArgs = GetCfg(cfg, "extra_args", "-vp 100");
+        string extraArgs = GetCfg(cfg, "extra_args", "-vp 150 -vsd 1500 -vmsd 25");
 
         if (!File.Exists(crispExe) || !File.Exists(modelPath))
         {
@@ -1889,7 +1887,8 @@ static class PotPlayerCohereShim
         if (useVad)
         {
             crispArgs.Add("--vad");
-            if (File.Exists(vadModelPath))
+            if (!string.IsNullOrWhiteSpace(vadModelPath)
+                && (File.Exists(vadModelPath) || (vadModelPath.IndexOf('\\') < 0 && vadModelPath.IndexOf('/') < 0)))
             {
                 crispArgs.Add("-vm"); crispArgs.Add(vadModelPath);
             }
@@ -1932,7 +1931,12 @@ static class PotPlayerCohereShim
             using (var proc = new Process { StartInfo = psi })
             {
                 proc.OutputDataReceived += (s, e) => { if (e.Data != null) Console.WriteLine(e.Data); };
-                proc.ErrorDataReceived += (s, e) => { if (e.Data != null) Console.Error.WriteLine(e.Data); };
+                proc.ErrorDataReceived += (s, e) =>
+                {
+                    if (e.Data == null) return;
+                    if (e.Data.IndexOf("VAD segment ", StringComparison.Ordinal) >= 0) return;
+                    Console.Error.WriteLine(e.Data);
+                };
                 proc.Start();
                 proc.BeginOutputReadLine();
                 proc.BeginErrorReadLine();

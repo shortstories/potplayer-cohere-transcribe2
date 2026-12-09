@@ -72,7 +72,7 @@
 | `threads` | CPU 논리 스레드 절반(최대 16) | 추론 스레드 수 |
 | `use_vad` | `true` | 내장 Silero VAD v6.3.0 활성화 (무음·BGM 구간 스킵 방지; `vad_model_path`에 `firered`, `webrtc` 등 내장 VAD 이름 지정 가능) |
 | `use_word_srt` | `true` | 네이티브 10ms 단어 타임스탬프(`-ojf`) 기반 정밀 SRT 싱크 생성 |
-| `extra_args` | `-vp 150 -vsd 1500 -vmsd 25` | CrispASR 추가 옵션 (`-vp 150`: 패딩 150ms, `-vsd 1500`: 1.5초 이상 침묵 시 분할, `-vmsd 25`: 최대 25초 묶음; `use_word_srt=true`일 때 `-sp`/`-ml` 자동 제거) |
+| `extra_args` | `-vp 150 -vsd 1500 -vmsd 15` | CrispASR 추가 옵션 (`-vp 150`: 패딩 150ms, `-vsd 1500`: 1.5초 이상 침묵 시 분할, `-vmsd 15`: 최대 15초 묶음; `use_word_srt=true`일 때 `-sp`/`-ml` 자동 제거) |
 | `default_language` | `auto` | 언어 미지정 시 기본 언어 (`ko`, `en`, `ja`, `auto` 등) |
 | `use_fallback` | `false` | `true`로 변경 시 백업된 원본 `whisper-faster.exe.bak` 실행 |
 | `translate_mode` | `off` | 원큐 배치 번역 (`off`, `hybrid`, `lan`, `local`) |

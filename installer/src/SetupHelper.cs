@@ -688,7 +688,7 @@ static class SetupHelper
         string iniThreads = ReadIniValue(IniPath, "threads") ?? threads.ToString();
         string useVad = ReadIniValue(IniPath, "use_vad") ?? "true";
         string useWordSrt = ReadIniValue(IniPath, "use_word_srt") ?? "true";
-        string extraArgs = ReadIniValue(IniPath, "extra_args") ?? "-vp 150 -vsd 1500 -vmsd 25";
+        string extraArgs = ReadIniValue(IniPath, "extra_args") ?? "-vp 150 -vsd 1500 -vmsd 15";
         string defLang = ReadIniValue(IniPath, "default_language") ?? "auto";
         string useFallback = ReadIniValue(IniPath, "use_fallback") ?? "false";
         string trMode = ReadIniValue(IniPath, "translate_mode") ?? "off";

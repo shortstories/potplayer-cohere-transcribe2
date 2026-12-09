@@ -606,6 +606,118 @@ static class PotPlayerCohereShim
         return string.Format(CultureInfo.InvariantCulture, "{0:D2}:{1:D2}:{2:D2},{3:D3}", hours, mins, secs, millis);
     }
 
+    static void AppendSplitFallbackCues(List<SrtCue> cues, int segFrom, int segTo, string segText, int maxLineChars)
+    {
+        if (string.IsNullOrWhiteSpace(segText)) return;
+        string clean = Regex.Replace(segText.Trim(), @"\s+", " ").Trim();
+        if (clean.Length == 0) return;
+
+        int limit = Math.Max(8, GetEffectiveMaxChars(clean, maxLineChars));
+        if (clean.Length <= limit)
+        {
+            cues.Add(new SrtCue { Start = segFrom, End = Math.Max(segFrom + 50, segTo), Text = clean });
+            return;
+        }
+
+        var parts = new List<string>();
+        int idx = 0;
+        while (idx < clean.Length)
+        {
+            while (idx < clean.Length && clean[idx] == ' ') idx++;
+            if (idx >= clean.Length) break;
+
+            int remaining = clean.Length - idx;
+            if (remaining <= limit)
+            {
+                string tail = clean.Substring(idx).Trim();
+                if (tail.Length > 0) parts.Add(tail);
+                break;
+            }
+
+            int maxEnd = idx + limit;
+            int minSentIdx = idx + Math.Max(4, limit / 4);
+            int splitEnd = -1;
+
+            for (int p = maxEnd - 1; p >= minSentIdx; p--)
+            {
+                char ch = clean[p];
+                bool isSent = (ch == '\u3002' || ch == '\uFF01' || ch == '\uFF1F' || ch == '!' || ch == '?' || ch == '\u2026');
+                if (!isSent && ch == '.')
+                {
+                    bool prevDigit = (p > idx && char.IsDigit(clean[p - 1]));
+                    bool nextDigit = (p + 1 < clean.Length && char.IsDigit(clean[p + 1]));
+                    if (!(prevDigit && nextDigit)) isSent = true;
+                }
+                if (isSent)
+                {
+                    int e = p + 1;
+                    while (e < maxEnd && IsTrailingWrapperChar(clean[e])) e++;
+                    splitEnd = e;
+                    break;
+                }
+            }
+
+            if (splitEnd < 0)
+            {
+                int minClauseIdx = idx + Math.Max(4, limit / 3);
+                for (int p = maxEnd - 1; p >= minClauseIdx; p--)
+                {
+                    char ch = clean[p];
+                    if (ch == '\u3001' || ch == ',' || ch == ';' || ch == ':'
+                        || ch == '\uFF0C' || ch == '\uFF1B' || ch == '\uFF1A')
+                    {
+                        splitEnd = p + 1;
+                        break;
+                    }
+                    if (ch == ' ')
+                    {
+                        splitEnd = p;
+                        break;
+                    }
+                }
+            }
+
+            if (splitEnd <= idx) splitEnd = maxEnd;
+            string piece = clean.Substring(idx, splitEnd - idx).Trim();
+            if (piece.Length > 0) parts.Add(piece);
+            idx = splitEnd;
+        }
+
+        if (parts.Count == 0) return;
+
+        int totalWeight = 0;
+        for (int i = 0; i < parts.Count; i++) totalWeight += Math.Max(1, parts[i].Length);
+        int totalMs = Math.Max(parts.Count * 50, segTo - segFrom);
+        int accWeight = 0;
+        int prevEnd = segFrom;
+
+        for (int i = 0; i < parts.Count; i++)
+        {
+            int rawStart = segFrom + (int)Math.Round((double)totalMs * accWeight / totalWeight);
+            int pStart = (i == 0) ? segFrom : Math.Max(prevEnd, rawStart);
+            accWeight += Math.Max(1, parts[i].Length);
+            int rawEnd = (i == parts.Count - 1)
+                ? Math.Max(pStart + 50, segTo)
+                : segFrom + (int)Math.Round((double)totalMs * accWeight / totalWeight);
+            int pEnd = Math.Max(pStart + 50, rawEnd);
+            cues.Add(new SrtCue { Start = pStart, End = pEnd, Text = parts[i] });
+            prevEnd = pEnd;
+        }
+    }
+
+    static void AppendCueWithSafety(List<SrtCue> cues, int start, int end, string text, int effectiveMaxChars, int maxLineChars)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        if (text.Length > effectiveMaxChars * 2)
+        {
+            AppendSplitFallbackCues(cues, start, end, text, maxLineChars);
+        }
+        else
+        {
+            cues.Add(new SrtCue { Start = start, End = Math.Max(start, end), Text = text });
+        }
+    }
+
     static List<SrtCue> BuildCuesFromCrispJson(string jsonPath, int maxLineChars, int pauseSplitMs, int maxCueMs)
     {
         string jsonText = File.ReadAllText(jsonPath, Encoding.UTF8);
@@ -628,10 +740,7 @@ static class PotPlayerCohereShim
 
             if (words == null || words.Count == 0)
             {
-                if (!string.IsNullOrWhiteSpace(segText))
-                {
-                    cues.Add(new SrtCue { Start = segFrom, End = segTo, Text = segText });
-                }
+                AppendSplitFallbackCues(cues, segFrom, segTo, segText, maxLineChars);
                 continue;
             }
 
@@ -708,7 +817,7 @@ static class PotPlayerCohereShim
             if (ti < segText.Length && tokens.Count > 0)
             {
                 string leftover = segText.Substring(ti).TrimEnd();
-                if (leftover.Length > 0)
+                if (leftover.Length > 0 && leftover.Length <= 8)
                 {
                     TimedToken lastTok = tokens[tokens.Count - 1];
                     lastTok.Text += leftover;
@@ -718,10 +827,7 @@ static class PotPlayerCohereShim
 
             if (tokens.Count == 0)
             {
-                if (!string.IsNullOrWhiteSpace(segText))
-                {
-                    cues.Add(new SrtCue { Start = segFrom, End = segTo, Text = segText });
-                }
+                AppendSplitFallbackCues(cues, segFrom, segTo, segText, maxLineChars);
                 continue;
             }
 
@@ -752,10 +858,7 @@ static class PotPlayerCohereShim
                     if (flush)
                     {
                         string finished = cueBuf.ToString().Trim();
-                        if (finished.Length > 0)
-                        {
-                            cues.Add(new SrtCue { Start = cueStart, End = Math.Max(cueStart, cueEnd), Text = finished });
-                        }
+                        AppendCueWithSafety(cues, cueStart, cueEnd, finished, effectiveMaxChars, maxLineChars);
                         cueBuf.Clear();
                         prevInCue = null;
                     }
@@ -778,10 +881,7 @@ static class PotPlayerCohereShim
             if (prevInCue != null && cueBuf.Length > 0)
             {
                 string finished = cueBuf.ToString().Trim();
-                if (finished.Length > 0)
-                {
-                    cues.Add(new SrtCue { Start = cueStart, End = Math.Max(cueStart, cueEnd), Text = finished });
-                }
+                AppendCueWithSafety(cues, cueStart, cueEnd, finished, effectiveMaxChars, maxLineChars);
             }
         }
 
@@ -1838,7 +1938,7 @@ static class PotPlayerCohereShim
         int maxLineChars = GetCfgInt(cfg, "max_line_chars", 70, 16, 200);
         int pauseSplitMs = GetCfgInt(cfg, "pause_split_ms", 550, 150, 5000);
         int maxCueMs = GetCfgInt(cfg, "max_cue_ms", 6500, 1500, 30000);
-        string extraArgs = GetCfg(cfg, "extra_args", "-vp 150 -vsd 1500 -vmsd 25");
+        string extraArgs = GetCfg(cfg, "extra_args", "-vp 150 -vsd 1500 -vmsd 15");
 
         if (!File.Exists(crispExe) || !File.Exists(modelPath))
         {

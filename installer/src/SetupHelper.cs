@@ -684,11 +684,11 @@ static class SetupHelper
         string vadModel = Path.Combine(installDir, @"models\ggml-silero-v6.3.0.bin");
         int threads = Math.Min(16, Math.Max(4, Environment.ProcessorCount / 2));
 
-        string transcriptMode = ReadIniValue(IniPath, "transcript_mode") ?? "clean";
+        string transcriptMode = ReadIniValue(IniPath, "transcript_mode") ?? "verbatim";
         string iniThreads = ReadIniValue(IniPath, "threads") ?? threads.ToString();
-        string useVad = ReadIniValue(IniPath, "use_vad") ?? "false";
+        string useVad = ReadIniValue(IniPath, "use_vad") ?? "true";
         string useWordSrt = ReadIniValue(IniPath, "use_word_srt") ?? "true";
-        string extraArgs = "";
+        string extraArgs = ReadIniValue(IniPath, "extra_args") ?? "-vp 100";
         string defLang = ReadIniValue(IniPath, "default_language") ?? "auto";
         string useFallback = ReadIniValue(IniPath, "use_fallback") ?? "false";
         string trMode = ReadIniValue(IniPath, "translate_mode") ?? "off";

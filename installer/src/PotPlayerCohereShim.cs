@@ -1830,17 +1830,17 @@ static class PotPlayerCohereShim
         string modelPath = GetCfg(cfg, "model_path", defaultModel);
         string vadModelPath = GetCfg(cfg, "vad_model_path", defaultVad);
         string backend = GetCfg(cfg, "backend", "auto");
-        string transcriptMode = GetCfg(cfg, "transcript_mode", "clean");
+        string transcriptMode = GetCfg(cfg, "transcript_mode", "verbatim");
         bool useGpu = GetCfgBool(cfg, "use_gpu", false);
         string batchSize = GetCfg(cfg, "batch_size", useGpu ? "16" : "");
         string defaultThreads = Math.Min(16, Math.Max(4, Environment.ProcessorCount / 2)).ToString();
         string threads = GetCfg(cfg, "threads", defaultThreads);
-        bool useVad = GetCfgBool(cfg, "use_vad", false);
+        bool useVad = GetCfgBool(cfg, "use_vad", true);
         bool useWordSrt = GetCfgBool(cfg, "use_word_srt", true);
         int maxLineChars = GetCfgInt(cfg, "max_line_chars", 70, 16, 200);
         int pauseSplitMs = GetCfgInt(cfg, "pause_split_ms", 550, 150, 5000);
         int maxCueMs = GetCfgInt(cfg, "max_cue_ms", 6500, 1500, 30000);
-        string extraArgs = GetCfg(cfg, "extra_args", "");
+        string extraArgs = GetCfg(cfg, "extra_args", "-vp 100");
 
         if (!File.Exists(crispExe) || !File.Exists(modelPath))
         {

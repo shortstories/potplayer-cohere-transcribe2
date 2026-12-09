@@ -68,11 +68,11 @@
 |---|---|---|
 | `use_gpu` | GPU 감지 시 `true` | `true`: CUDA GPU 가속, `false`: CPU 추론 |
 | `batch_size` | VRAM ≥20GB: `32`, ≥10GB: `16`, 기타: `8` | `CRISPASR_COHERE_V2_BATCH` 청크 배치 크기 (장편 영상 속도 핵심) |
-| `transcript_mode` | `clean` | `clean`(추임새 제거) 또는 `verbatim`(발화 그대로) |
+| `transcript_mode` | `verbatim` | `verbatim`(발화 그대로, 추임새·짧은 대사 보존) 또는 `clean`(추임새 제거) |
 | `threads` | CPU 논리 스레드 절반(최대 16) | 추론 스레드 수 |
-| `use_vad` | `false` | `true`로 변경 시 내장 Silero VAD v6.3.0 활성화 |
+| `use_vad` | `true` | 내장 Silero VAD v6.3.0 활성화 (무음·BGM 구간 스킵 방지) |
 | `use_word_srt` | `true` | 네이티브 10ms 단어 타임스탬프(`-ojf`) 기반 정밀 SRT 싱크 생성 |
-| `extra_args` | `(비어 있음)` | CrispASR 추가 옵션 (`use_word_srt=true`일 때 `-sp`/`-ml` 자동 제거) |
+| `extra_args` | `-vp 100` | CrispASR 추가 옵션 (`-vp 100`: VAD 발화 패딩 100ms, `use_word_srt=true`일 때 `-sp`/`-ml` 자동 제거) |
 | `default_language` | `auto` | 언어 미지정 시 기본 언어 (`ko`, `en`, `ja`, `auto` 등) |
 | `use_fallback` | `false` | `true`로 변경 시 백업된 원본 `whisper-faster.exe.bak` 실행 |
 | `translate_mode` | `off` | 원큐 배치 번역 (`off`, `hybrid`, `lan`, `local`) |
